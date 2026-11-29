@@ -1,0 +1,21 @@
+services:
+  vocal-store:
+    build: .
+    ports:
+      - "3001:3001"
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /app/data
+      LLM_PROVIDER: ${LLM_PROVIDER:-demo}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_TIMEOUT_MS: ${LLM_TIMEOUT_MS:-}
+      SWIGGY_REDIRECT_URI: ${SWIGGY_REDIRECT_URI:-http://localhost:3001/api/swiggy/callback}
+      SWIGGY_ACCESS_TOKEN: ${SWIGGY_ACCESS_TOKEN:-}
+      SWIGGY_BASE_URL: ${SWIGGY_BASE_URL:-https://mcp.swiggy.com}
+    volumes:
+      - vocal-data:/app/data
+    restart: unless-stopped
+volumes:
+  vocal-data:
