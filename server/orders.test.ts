@@ -36,12 +36,73 @@ function fixture() {
   return { commerce, searches, clears: () => clears, adds: () => adds };
 }
 test("completion understands the reported Hindi requests and rejects negations or product orders", () => {
-  for (const text of ["complete my order", "please complete my order", "धन्यवाद। क्या आप हमें इसे order कर सकते हैं?", "मुझे यह cart में जो भी है, उसे order करना है।"]) assert.equal(completeOrderRequest(text), true, text);
-  for (const text of ["don't complete my order", "order milk", "add milk to my cart", "इसे order मत करना"]) assert.equal(completeOrderRequest(text), false, text);
+  for (const text of ["complete my order", "please complete my order",
+    "Okay, thank you. Can you complete my order?",
+    "No, please place the order and order the current items listed in my cart.",
+    "Thanks! Could you please finish my order for me?",
+    "Please go ahead and complete my order now.",
+    "धन्यवाद। क्या आप हमें इसे order कर सकते हैं?", "मुझे यह cart में जो भी है, उसे order करना है।"]) assert.equal(completeOrderRequest(text), true, text);
+  for (const text of ["don't complete my order", "Okay, thanks, don't complete my order",
+    "no complete my order",
+    "Do not place the order", "Please complete my order and add milk",
+    "Add milk then complete my order", "How do I complete my order?", "Can you complete my order if I add milk?",
+    "order milk", "add milk to my cart", "इसे order मत करना"]) assert.equal(completeOrderRequest(text), false, text);
   assert.equal(repeatCategory("I need milk"), "milk");
   assert.equal(repeatCategory("मुझे दूध चाहिए।"), "milk");
   assert.equal(repeatCategory("I need Mother Dairy milk"), undefined);
   assert.equal(repeatCategory("I need lactose free milk"), undefined);
+});
+test("the exact history completion requests finish the current basket without searching or model calls", async () => {
+  const env = { ...process.env }, fetch = globalThis.fetch;
+  process.env.LLM_PROVIDER = "groq"; process.env.LLM_API_KEY = "test";
+  globalThis.fetch = async () => { throw new Error("Unexpected model call"); };
+  try {
+    for (const text of [
+      "Okay, thank you. Can you complete my order?",
+      "No, please place the order and order the current items listed in my cart.",
+    ]) {
+      for (const view of ["cart", "catalog"] as const) {
+        const data = record(), f = fixture();
+        data.experience!.view = view;
+        data.experience!.query = "eye cream";
+        const result = await turn("test", data, text, false, undefined, f.commerce);
+        assert.equal(result.warning, undefined);
+        assert.equal(result.completion?.items[0].id, milk.id);
+        assert.equal(result.completion?.items[0].quantity, 2);
+        assert.equal(result.experience.homeAfterOrder, true);
+        assert.deepEqual(result.experience.products, []);
+        assert.deepEqual(f.searches, []);
+        assert.equal(f.clears(), 1);
+        assert.equal(data.state.messages.at(-2)?.text, text, "Keep the full original sentence");
+        await turn("test", data, text, false, undefined, f.commerce);
+        assert.equal(f.clears(), 1);
+        assert.equal(data.experience!.orderHistory?.length, 1);
+      }
+    }
+  } finally { process.env = env; globalThis.fetch = fetch; }
+});
+test("natural-language completion is routed after interpretation; mixed or negated requests never clear or search", async () => {
+  const env = { ...process.env }, fetch = globalThis.fetch;
+  process.env.LLM_PROVIDER = "groq"; process.env.LLM_API_KEY = "test";
+  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: JSON.stringify({
+    english: "complete my order", language: "en",
+  }) } }] });
+  try {
+    const data = record(), f = fixture();
+    const result = await turn("test", data, "Would you mind finishing up my order for me?", false, undefined, f.commerce);
+    assert.equal(result.completion?.simulated, true);
+    assert.equal(f.clears(), 1);
+    assert.deepEqual(f.searches, []);
+    for (const text of ["Please add milk then complete my order", "Please don't finish up my order"]) {
+      const data = record(), f = fixture();
+      data.experience!.view = "cart";
+      const result = await turn("test", data, text, false, undefined, f.commerce);
+      assert.equal(result.completion, undefined);
+      assert.equal(result.experience.view, "cart");
+      assert.deepEqual(f.searches, []);
+      assert.equal(f.clears(), 0);
+    }
+  } finally { process.env = env; globalThis.fetch = fetch; }
 });
 test("simulated completion clears the live cart once, saves immutable snapshots and returns home", async () => {
   const data = record(); const f = fixture();

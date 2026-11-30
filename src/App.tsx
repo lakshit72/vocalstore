@@ -4,7 +4,9 @@ import type { CompletedOrder, Experience, LiveProduct, Product, State, TurnResul
 import { english } from "../shared/labels";
 import ProductArt from "./ProductArt";
 import OrderCelebration from "./OrderCelebration";
-import { restorePreferences, type Preferences } from "../shared/preferences";
+import { defaults, restorePreferences, type Preferences } from "../shared/preferences";
+import { basicCommand } from "../shared/commands";
+import { request } from "./api";
 
 type Boot = {
   state: State; catalog: Product[]; experience: Experience; labels: Record<string, string>;
@@ -13,17 +15,6 @@ type Boot = {
 const choices = [["en", "English"], ["hi", "हिन्दी"], ["ta", "தமிழ்"], ["te", "తెలుగు"], ["bn", "বাংলা"], ["mr", "मराठी"], ["gu", "ગુજરાતી"], ["kn", "ಕನ್ನಡ"], ["ml", "മലയാളം"], ["pa", "ਪੰਜਾਬੀ"], ["ur", "اردو"]];
 function storedPreferences(): Preferences {
   try { return restorePreferences(localStorage.getItem("vocal-simple-preferences")); } catch { return restorePreferences(null); }
-}
-async function request<T>(url: string, body?: unknown): Promise<T> {
-  const response = await fetch(url, {
-    method: body === undefined ? "GET" : "POST",
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(url === "/api/turn" ? 300000 : 45000),
-  }).catch((error: Error) => { throw new Error(error.name === "TimeoutError" ? "The request took too long. Retry to check its result." : "Couldn't reach Vocal Store. Check your connection and try again."); });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "The request couldn't be completed.");
-  return data;
 }
 export default function App() {
   const [boot, setBoot] = useState<Boot | null>(null);
@@ -198,24 +189,32 @@ export default function App() {
   const send = useCallback(async (raw: string, fromControl = false, forcedLanguage?: string) => {
     const text = raw.trim();
     if (!text || composing || !current.current) return;
-    const lower = text.toLowerCase().replace(/[.!?,।]/g, "").trim();
+    const control = basicCommand(text);
     // Interruptions should never wait for the model.
-    if (/^(stop|quiet|रुको|रुकें|चुप|நிறுத்து|ఆపు)$/.test(lower)) { stop(); setDraft(""); setAnnouncement(current.current.labels.stop); input.current?.focus(); return; }
+    if (control === "stop" || /^(நிறுத்து|ఆపు)$/.test(text.trim())) { stop(); setDraft(""); setAnnouncement(current.current.labels.stop); input.current?.focus(); return; }
     if (busyRef.current) return;
     setCompletion(null);
     stop(); setDraft(""); setError(""); setFailedDraft(null);
-    if (/^(repeat|repeat that|फिर से|फिर से सुनाओ)$/.test(lower)) { speak(lastSpeech.current || current.current.experience.lastReply, current.current.experience.lastReplyLanguage); input.current?.focus(); return; }
+    if (control === "repeat") { speak(lastSpeech.current || current.current.experience.lastReply, current.current.experience.lastReplyLanguage); input.current?.focus(); return; }
     const restoreFocus = !fromControl || document.activeElement === input.current || document.activeElement === document.body;
     busyRef.current = true; setBusy(true);
     try {
       const id = retry.current?.text === text ? retry.current.id : crypto.randomUUID();
       retry.current = { text, id };
+      // Only the language selector explicitly forces this turn's language.
+      // A remembered choice must not override the language of new dictation.
       const selectedLanguage = forcedLanguage;
       const result = await request<TurnResult>("/api/turn", { text, requestId: id, fromControl, language: selectedLanguage });
       setBoot(b => b ? { ...b, ...result } : b);
       setReplyLanguage(result.language);
       if (result.completion) setCompletion(result.completion);
       retry.current = null;
+      if (result.effect === "reset") {
+        const fresh = { ...defaults };
+        preferencesRef.current = fresh; setPreferences(fresh);
+        setFailedDraft(null); setDraft(""); setVoiceMissing(false);
+        lastSpeech.current = ""; initializedLive.current = true;
+      }
       if (result.warning) setError(result.warning);
       if (result.effect === "slower") setPreferences(p => ({ ...p, slow: true }));
       if (result.effect === "larger") setPreferences(p => ({ ...p, large: true }));
@@ -228,7 +227,10 @@ export default function App() {
         preferencesRef.current = { ...preferencesRef.current, muted: result.effect === "mute" };
         setPreferences(preferencesRef.current);
       }
-      if (!fromControl) setPreferences(p => ({ ...p, language: "auto" }));
+      if (result.effect === "language" || !fromControl) {
+        setPreferences(p => result.effect === "language" || p.language !== "auto"
+          ? { ...p, language: result.language } : p);
+      }
       if (result.effect !== "stop") speak(result.reply, result.language, result.effect === "slower" ? true : undefined);
       else setAnnouncement(result.reply);
       if (result.effect === "connect") await connect();
@@ -362,7 +364,7 @@ export default function App() {
         <p className="fine-print">{isLive ? (language === "hi" ? "डेमो पूरा करने पर असली Swiggy टोकरी खाली होगी। कोई असली ऑर्डर या भुगतान नहीं होगा।" : "Completing the simulation empties your real Swiggy basket. No real order or payment is placed.") : label(boot?.state.pending ? "pending" : "sample")}</p>
       </section>}
 
-      {view === "addresses" && <section className="detail-view"><button className="back" onClick={() => void send("cancel", true)} disabled={busy}><ArrowLeft size={17} />{label("back")}</button><p className="fine-print">{label("addressHint")}</p>{experience?.addresses.map((address, i) => <button className="address-choice" key={address.id} disabled={busy} onClick={() => void send(String(i + 1), true)}><span className="line-number">{i + 1}</span><span><strong>{address.label}</strong><small>{address.address}</small></span><ChevronRight size={17} /></button>)}</section>}
+      {view === "addresses" && <section className="detail-view"><button className="back" onClick={() => void send("cancel", true)} disabled={busy}><ArrowLeft size={17} />{label("back")}</button><p className="fine-print">{label("addressHint")}</p>{experience?.addresses.map((address, i) => <button className="address-choice" key={address.id} aria-pressed={address.id === experience.address?.id} disabled={busy} onClick={() => void send(String(i + 1), true)}><span className="line-number">{i + 1}</span><span><strong>{address.label}</strong><small>{address.address}</small></span><ChevronRight size={17} /></button>)}</section>}
 
       {view === "settings" && <section className="detail-view settings" aria-label={label("settings")}>
         <button className="back" onClick={() => void send("go back", true)} disabled={busy}><ArrowLeft size={17} />{label("back")}</button>
@@ -373,6 +375,11 @@ export default function App() {
           return <label className="setting-row" key={key}><span>{label(key)}{key === "autoSend" && <small>{label("autoHint")}</small>}</span><input type="checkbox" checked={checked} onChange={e => { setPreference(prefKey, key === "audio" ? !e.target.checked : e.target.checked); if (key === "audio") stop(); }} /></label>;
         })}
         <div className="setting-row"><span>{label("live")}<small>{label(boot?.swiggyConnected ? "connected" : "disconnected")}</small></span><button className="text-button" disabled={busy} onClick={() => void send("connect swiggy", true)}>{label("connect")}<ExternalLink size={14} /></button></div>
+        {isLive && boot?.swiggyConnected && <div className="setting-row"><span>{label("changeAddress")}<small>{experience?.address?.label}</small></span><button className="text-button" disabled={busy} onClick={() => void send("change my address", true)}>{label("changeAddress")}<MapPin size={14} /></button></div>}
+        <div className="reset-settings">
+          <button className="text-button" disabled={busy} aria-describedby="reset-hint" onClick={() => void send("reset app", true)}>{label("resetApp")}</button>
+          <p id="reset-hint" className="fine-print">{label("resetHint")}</p>
+        </div>
         <p className="fine-print">{label("keyboardHint")}</p>
         <p className="technical-info">{boot?.provider} · {boot?.configured ? "configured" : "key or model not set"} · {voices.filter(v => v.lang.split("-")[0] === language.split("-")[0]).length} system voices ({language})</p>
       </section>}

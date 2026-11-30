@@ -1,0 +1,10 @@
+[build]
+  command = "npm run build:netlify"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+# API_ORIGIN is a public backend URL, set in Netlify's build environment.
+# scripts/netlify-build.ts writes the proxy rule before the SPA fallback.
+# Groq/Supabase/encryption credentials belong only on Render.

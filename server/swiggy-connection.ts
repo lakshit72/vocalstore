@@ -99,4 +99,10 @@ export class SwiggyConnections {
   async close() {
     await Promise.all([...this.entries].map(([sid, entry]) => this.discard(sid, entry)));
   }
+
+  async reset(sid: string) {
+    const entry = this.entries.get(sid);
+    if (entry) await this.discard(sid, entry);
+    this.limits.delete(sid);
+  }
 }

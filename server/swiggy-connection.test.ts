@@ -29,6 +29,23 @@ const endpoint = "https://swiggy.test/im";
 const read = ({ client }: Parameters<Parameters<SwiggyConnections["run"]>[3]>[0]) =>
   client.callTool({ name: "get_cart", arguments: {} });
 
+test("account reset discards its cached connection and local cooldown without affecting other sessions", async () => {
+  const p = peer(), pool = new SwiggyConnections(p.fetcher);
+  try {
+    await pool.run("other", endpoint, "other-token", read);
+    await pool.run("a", endpoint, "old-token", read);
+    p.reject("tools/call", "3600");
+    await assert.rejects(pool.run("a", endpoint, "old-token", read), /rate limiting/);
+    await pool.reset("a");
+    p.reject("");
+    await pool.run("a", endpoint, "new-token", read);
+    assert.equal(p.auth.at(-1), "Bearer new-token");
+    const handshakes = p.methods.filter(m => m === "initialize").length;
+    await pool.run("other", endpoint, "other-token", read);
+    assert.equal(p.methods.filter(m => m === "initialize").length, handshakes);
+  } finally { await pool.close(); }
+});
+
 test("consecutive and concurrent shopping reads share one MCP handshake and tool discovery", async () => {
   const p = peer(), pool = new SwiggyConnections(p.fetcher);
   try {

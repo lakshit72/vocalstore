@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addressChoice } from "./addresses.js";
+import { addressChoice, addressChangeRequest } from "./addresses.js";
 import { initialExperience, turn } from "./conversation.js";
 import { initialState } from "./engine.js";
 import { mergeCart } from "./swiggy.js";
@@ -23,6 +23,30 @@ const choices = [
   "Delivery के लिए flat number 703, Tower 9, Zen Spire, Ramprastha Greens वाला real address पता का प्रयोग करें।",
   "use flat 703 tower 9 Zen Spire Ramprastha Greens",
 ];
+const repeatedLabels = [
+  { id: "a1", label: "Other", address: "12 Park Road, Sector 9" },
+  { id: "a2", label: "home", address: "20 Garden Road" },
+  { id: "a3", label: "Other", address: "30 Vaishali, Judge Colony" },
+];
+test("reported mixed-language selections resolve duplicate Other labels by option or locality", () => {
+  for (const text of [
+    "Number 3 वाला पता, चुन लें।", "नंबर ३ वाला पता चुन लें", "कृपया number three वाला पता चुन लें",
+    "अदर नाम वाला पता, Vaishali Judge Colony वाला पता, select कर लें।",
+    "Other Vaishali Judge Colony", "option 3 Other",
+  ]) assert.equal(addressChoice(text, repeatedLabels)?.id, "a3", text);
+  for (const text of [
+    "कृपया other पर नाम का पता चुन लें।", "Other", "option 1 Other Vaishali Judge Colony",
+    "number 3 home", "number 1 or number 3", "don't use number 3", "flat number 3",
+  ]) assert.equal(addressChoice(text, repeatedLabels), undefined, text);
+});
+test("change-my-address commands are recognized directly and negations do not select an address", () => {
+  for (const text of [
+    "change my address", "Please change my delivery address.", "can you change my address",
+    "show me other addresses", "choose another address", "switch to a different address",
+    "मेरा पता बदल दीजिए।", "पता बदलें", "मेरे दूसरे पते दिखाओ",
+  ]) assert.equal(addressChangeRequest(text), true, text);
+  for (const text of ["don't change my address", "मेरा पता मत बदलें", "add milk", "select home address"]) assert.equal(addressChangeRequest(text), false, text);
+});
 function record(): RecordData {
   return { state: initialState(), requests: {}, experience: {
     ...initialExperience(), store: "swiggy", view: "addresses", language: "en",
@@ -139,5 +163,57 @@ test("disconnection, invalid choices and conflicting address details never execu
     assert.equal(disconnected.experience.view, "addresses");
     assert.ok(disconnected.experience.pendingAddressAdd);
     assert.equal(f.writes(), 0);
+  } finally { process.env = env; }
+});
+test("language switch, duplicate-label clarification, numbered choice and address change escape the reported loop without an LLM", async () => {
+  const env = { ...process.env }, fetch = globalThis.fetch;
+  process.env.LLM_PROVIDER = "groq"; process.env.LLM_API_KEY = "test";
+  let languageCalls = 0, addressReads = 0;
+  globalThis.fetch = async () => { languageCalls++; throw new Error("No language call expected"); };
+  try {
+    const data = record(), f = fixture();
+    data.experience!.addresses = repeatedLabels;
+    data.experience!.address = null;
+    data.experience!.pendingAddressAdd = undefined;
+    const commerce = { ...f.commerce, addresses: async () => { addressReads++; return repeatedLabels; } };
+    const hindi = await turn("test", data, "क्या आप हिंदी में बात कर सकते हैं?", false, undefined, commerce);
+    assert.equal(hindi.language, "hi");
+    assert.equal(hindi.effect, "language");
+    assert.match(hindi.reply, /Other.*Park Road.*Other.*Vaishali.*Judge Colony/);
+    const unclear = await turn("test", data, "कृपया other पर नाम का पता चुन लें।", false, undefined, commerce);
+    assert.equal(unclear.experience.view, "addresses");
+    assert.match(unclear.reply, /एक पता स्पष्ट नहीं हुआ/);
+    assert.equal(f.searches.length, 0);
+    const selected = await turn("test", data, "Number 3 वाला पता, चुन लें।", false, undefined, commerce);
+    assert.equal(selected.experience.address?.id, "a3");
+    assert.equal(selected.experience.view, "catalog");
+    assert.deepEqual(f.searches, ["a3"]);
+    const changed = await turn("test", data, "change my address", false, undefined, commerce);
+    assert.equal(changed.experience.view, "addresses");
+    assert.equal(addressReads, 1);
+    assert.equal(changed.experience.addresses.length, 3);
+    await turn("test", data, "home", false, undefined, commerce);
+    assert.deepEqual(f.searches, ["a3", "a2"]);
+    assert.equal(data.experience!.view, "catalog");
+    assert.equal(f.writes(), 0);
+    assert.equal(languageCalls, 0);
+  } finally { process.env = env; globalThis.fetch = fetch; }
+});
+test("address-change navigation works from every live view and preserves the pending item for one selected-address add", async () => {
+  const env = { ...process.env }; process.env.LLM_PROVIDER = "demo";
+  try {
+    for (const view of ["catalog", "cart", "settings", "orders", "addresses"] as const) {
+      const data = record(), f = fixture();
+      data.experience!.view = view;
+      const result = await turn("test", data, "change my address", false, undefined, f.commerce);
+      assert.equal(result.experience.view, "addresses");
+      assert.equal(result.experience.query, "milk");
+      assert.equal(result.experience.pendingAddressAdd?.product.id, milk.id);
+      assert.equal(f.writes(), 0);
+      await turn("test", data, "Number 5 वाला पता, चुन लें।", false, undefined, f.commerce);
+      assert.equal(data.experience!.view, "cart");
+      assert.equal(data.experience!.address?.id, "a5");
+      assert.equal(f.writes(), 1);
+    }
   } finally { process.env = env; }
 });

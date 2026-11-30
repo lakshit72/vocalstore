@@ -6,8 +6,11 @@
   "scripts": {
     "dev": "concurrently -k \"tsx watch server/index.ts\" \"vite --host 0.0.0.0\"",
     "build": "tsc --noEmit && vite build",
+    "build:netlify": "npm run build && tsx scripts/netlify-build.ts",
+    "package:netlify": "tsx scripts/package-netlify.ts",
     "start": "tsx server/index.ts",
-    "test": "tsx --test server/*.test.ts"
+    "test": "tsx --test server/*.test.ts",
+    "check:language": "tsx scripts/check-language.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",

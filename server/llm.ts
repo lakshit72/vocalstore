@@ -38,6 +38,20 @@ export function modelConnectionError(error: Error): Error {
   }
   return new Error(`${service} couldn't be reached.${provider === "lmstudio" ? " Check that its API server is running and LLM_BASE_URL matches its displayed port." : " Check the server's network connection and LLM_BASE_URL."}`);
 }
+export async function modelHttpError(response: Response): Promise<Error> {
+  const { provider } = llmConfig();
+  const service = provider === "lmstudio" ? "LM Studio" : provider === "groq" ? "Groq" : "Language service";
+  const data = await response.json().catch(() => ({}));
+  // Surface a known contract failure without echoing arbitrary provider text,
+  // prompts, credentials or personal data into the UI.
+  const missingJson = /messages.*must contain.*json/i.test(String(data?.error?.message ?? ""));
+  const detail = missingJson
+    ? " The running server sent JSON mode without a JSON instruction. Update and restart that server, then run npm run check:language."
+    : response.status === 404 ? " Check LLM_BASE_URL and the exact LLM_MODEL identifier." : "";
+  const id = data?.request_id ?? response.headers.get("x-request-id");
+  const reference = typeof id === "string" && /^req_[a-zA-Z0-9_-]{1,100}$/.test(id) ? ` Request: ${id}.` : "";
+  return new Error(`${service} returned HTTP ${response.status}.${detail}${reference} Your basket is saved.`);
+}
 export async function interpret(text: string, state: State): Promise<Intent[]> {
   const { baseUrl, key, model, configured, configurationError, timeoutMs, provider } = llmConfig();
   if (!configured) throw new Error(configurationError);
@@ -80,7 +94,7 @@ Recent conversation: ${JSON.stringify(state.messages.slice(-6))}` },
       ],
     }),
   }).catch((error: Error) => { throw modelConnectionError(error); });
-  if (!res.ok) throw new Error(res.status === 429 ? "The model's rate limit was reached. Please wait a moment or use a simple demo command." : "The language model couldn't respond. Check the provider settings; your basket is saved.");
+  if (!res.ok) throw await modelHttpError(res);
   const data = await res.json() as { choices?: Array<{ message?: { content?: string } }> };
   const content = data.choices?.[0]?.message?.content ?? "";
   const clean = content.replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^```(?:json)?\s*|\s*```$/g, "").trim();

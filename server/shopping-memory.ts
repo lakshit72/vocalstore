@@ -1,11 +1,21 @@
 import type { CompletedOrder, Experience, LiveLine } from "../shared/types.js";
 
 const clean = (text: string) => text.toLowerCase().replace(/[.!?,।]/g, "").trim();
+export const negatedCompletion = (text: string) => /\b(?:don['’]?t|do not|never|cancel|not|cannot|can['’]?t)\b|नहीं|मत|रद्द/.test(clean(text)) ||
+  /^no\s+(?:please\s+)?(?:complete|finish|place|confirm)\b/i.test(text.trim());
+export const completionReference = (text: string) => /\b(?:complete|finish|place|confirm)\b.*\b(?:order|purchase)\b|\bcheck\s?out\b|\border\b.*\b(?:cart|basket)\b|ऑर्डर.*पूरा/.test(clean(text));
 export function completeOrderRequest(text: string) {
-  const t = clean(text);
-  if (/\b(?:don't|do not|never|cancel|not)\b|नहीं|मत|रद्द/.test(t)) return false;
-  return /^(?:(?:please|can you|could you|yes)\s+)*(?:complete|finish|place|confirm)\s+(?:my |the |this )?(?:order|purchase)(?: please)?$/.test(t) ||
-    /^(?:checkout|check out|order everything in (?:my |the )?(?:cart|basket))$/.test(t) ||
+  if (negatedCompletion(text)) return false;
+  // Keep the original message intact; acknowledgements are only ignored when
+  // interpreting the requested action, not when displaying/saving dictation.
+  const t = clean(text.replace(/^no\s*[,!.]\s*/i, "")).replace(/\s+/g, " ")
+    .replace(/^(?:(?:ok(?:ay)?|thanks(?: a lot)?|thank you(?: very much)?|yes|actually|great|alright)\s+)+/, "")
+    .replace(/^(?:(?:please|can you|could you|would you|will you|go ahead and|i want to|i would like to)\s+)+/, "")
+    .replace(/\s+(?:(?:for me|now|please|thanks|thank you)\s*)+$/, "");
+  const basketOrder = /^(?:order|purchase)\s+(?:everything|(?:all )?(?:the |my )?(?:current )?items)(?:\s+(?:currently )?listed)?\s+in\s+(?:my |the )?(?:cart|basket)$/;
+  const order = t.match(/^(?:complete|finish|place|confirm)\s+(?:my |the |this )?(?:order|purchase)(?:\s+and\s+(.+))?$/);
+  return (order !== null && (!order[1] || basketOrder.test(order[1]))) ||
+    /^(?:checkout|check out)$/.test(t) || basketOrder.test(t) ||
     /(?:cart|basket|टोकरी|कार्ट).*(?:order करना|ऑर्डर कर|order कर)/.test(t) ||
     /(?:इसे|यह|ये|मेरा).*(?:order कर|ऑर्डर कर|ऑर्डर पूरा)/.test(t);
 }

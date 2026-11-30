@@ -45,6 +45,12 @@ Typing works too. Turn off auto-send in Preferences to avoid sending a partially
 6. “Yes, confirm.”
 7. “My orders.”
 
+### Reset and use another Swiggy account
+
+Open **Settings → Reset app & disconnect Swiggy**, or say **“reset app”** / **“ऐप रीसेट करें”**. This clears the current browser session's chats, saved addresses, search results, demo basket, simulated order history, pending actions and saved Swiggy credentials. App preferences return to defaults. Then say **“connect Swiggy”** and sign in with the other account.
+
+Reset removes the cached connection and its local cooldown; Swiggy controls its own rate limits. The real Swiggy basket is not emptied. Swiggy's sign-in page may remember its own login; select/sign into the intended account there. If a server-wide development token is configured, the reset session opts out of it and uses its next OAuth login instead.
+
 Demo profile: Asha, Home at 12 Green Park, New Delhi. Seeded preference: two litres of Amul Taaza. Prices and stock are **sample values**, not live quotes. Delivery is ₹20 below ₹299 and free at/above ₹299.
 
 ## Accessibility
@@ -62,7 +68,7 @@ Demo profile: Asha, Home at 12 Green Park, New Delhi. Seeded preference: two lit
 
 ### Languages
 
-Spoken input now takes precedence over a previously selected reply language. The response boundary removes technical IDs and excessive decimal precision before translation, protects shopping quantities, and requests natural native-script phrasing. If translation fails, the factual English reply is preserved and the model-service error is shown.
+An explicit language command or Settings choice sets the current reply language and persists across reloads. New dictation takes priority over that remembered choice: speaking Hindi switches the reply to Hindi on that same turn, even after selecting English earlier. Short navigation commands preserve the current language. The response boundary removes technical IDs and excessive decimal precision before translation, protects shopping quantities, and requests natural native-script phrasing. If translation fails, the factual English reply is preserved and the model-service error is shown.
 
 Voice settings also support “smaller text”, “normal contrast”, “normal speed”, “enable auto send” and “disable auto send”. Automatic sending must remain on for hands-free submission. For a longer live basket, say “read entire basket”.
 
@@ -70,7 +76,15 @@ After pointer interactions with non-editable controls, or returning to the app, 
 
 On a Mac running the backend, speech uses the built-in macOS `say` engine, including Lekha for Hindi. `/api/speech` produces a temporary WAV locally, sends it to the browser for playback, and deletes the temporary file. Text is passed over stdin, never a shell command. Stop cancels playback and stale audio cannot restart after an interruption. No speech API, key, extra package or downloaded model is required.
 
-The configured LLM detects the dictated language (including Hinglish), normalizes both shopping and navigation requests, and translates replies back. Say **“speak Hindi”**, **“speak Tamil”**, or **“speak English”**, or choose a fixed reply language in Settings. Short navigation commands preserve the current language.
+The configured LLM detects the dictated language (including Hinglish), normalizes both shopping and navigation requests, and translates replies back. Native-script input also provides a local language signal on the first turn. Say **“speak Hindi”**, **“speak Tamil”**, or **“speak English”**, or choose the current reply language in Settings. Short navigation commands preserve the current language.
+
+Common English/Hindi conversation works without a model: **“change language to English”**, **“what are these items on my screen?”**, **“describe item one”**, **“how much is it?”**, **“what is its size?”**, **“compare the first and second”**, greetings, help, and navigation. Product answers use the current page or basket and retain the described item for follow-ups. An ambiguous description asks for an item; answering that question describes it, and **“add it”** explicitly adds it. Listing facts include the exact name, pack, price and returned availability; missing descriptions, ingredients and usage instructions are identified as unavailable. Language changes and questions can interrupt pending address or repeat-purchase prompts.
+
+Conversation regression coverage is in `server/dialogue.test.ts`. Run desktop/mobile dictation checks with `PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs npx tsx scripts/check-dialogue-ui.ts` while the local frontend is running. Browser checks stub commerce and exercise the conversation handler without real cart writes.
+
+Explicit choices such as **“Please add product number 3 to my cart”** select the exact third product on the displayed page directly. Numbering is separate from quantity and multipack size; **“add two packs of product number 3”** requests two units of that SKU. An Add button remains an add action even while a product-description question is pending. Follow-ups such as **“Great. Are there any toned options?”** retain the current product search. The full home → search → refine → add → basket → completion → history regression is in `server/shopping-journey.test.ts` and `scripts/check-shopping-ui.ts` (run with the same external Playwright setup).
+
+Ask **“Hi, can you tell me about my last order?”**, **“What did I order last time?”**, or **“मेरा पिछला ऑर्डर बताओ”** to read the latest saved simulated order. On the order screen, follow-ups such as **“How much was it?”**, **“What was in it?”**, **“What was the address?”**, and **“Has it been delivered?”** refer to that saved order, including after reload. **“Show my order history”** lists saved orders newest first; select an older one by its order number or ID. History answers use saved items, quantities, totals and addresses, and identify simulated status. Tests are in `server/order-history.test.ts`.
 
 English and Hindi interface labels are bundled; additional interface languages are generated and cached through the LLM. Indian-language replies request native scripts. Prices and quantities are protected with placeholders and validated before the translation is used. If translation fails, the app explicitly reports an English fallback instead of presenting it as the requested language. Product/brand names remain recognizable and catalog names are displayed as supplied by the provider.
 
@@ -85,6 +99,10 @@ Without an LLM, English demo shopping works. Multilingual understanding and tran
 Copy `.env.example` to `.env`. Secrets stay on the server.
 
 Use **LM Studio locally** and **Groq in deployment** by setting these variables independently in each environment. `LLM_PROVIDER` selects one provider; the app does not silently switch providers on failure. Restart the backend after editing `.env`. Docker Compose reads these same variables from its deployment environment or `.env`.
+
+For a language failure on another computer, sync the updated source and run **`npm run check:language` on that computer**, using the same environment as the app. For Compose, rebuild/recreate the app first, then run `docker compose exec vocal-store npm run check:language`. The check prints the source revision/fingerprint, selected provider/model, whether outgoing JSON-mode requests contain the required JSON instruction, and live Hindi interpretation/translation results. It does not print keys or contact Swiggy. A passing check validates that command's source/configuration; restart the serving process to use them. Groq's “messages must contain json” error indicates an outgoing request-contract problem, not a rate limit.
+
+Simple requests such as “मुझे दूध चाहिए” browse milk without an interpretation call. With saved purchase history, the previous exact item is offered for confirmation instead. Search failures keep the requested search available for retry rather than showing the basket or old product choices.
 
 ### Groq
 
@@ -115,7 +133,7 @@ Other OpenAI-compatible endpoints can use `LLM_PROVIDER=compatible` with the cor
 
 LM Studio requests allow 120 seconds by default (hosted models: 30 seconds).
 Set `LLM_TIMEOUT_MS` to customize this, up to 120000 milliseconds.
-The conversational endpoint may make sequential interpretation and translation calls; its browser request limit is 300 seconds. Most basic English commands run immediately without a model call. Initial generation of another language's interface labels takes longer and is cached.
+The conversational endpoint may make sequential interpretation and translation calls. The browser starts an asynchronous request and checks its status for up to 300 seconds; individual HTTP requests stay below Netlify's proxy timeout. Most basic English commands run immediately without a model call. Initial generation of another language's interface labels takes longer and is cached.
 LM Studio calls use schema-constrained JSON and `reasoning_effort: "none"` so
 reasoning-capable models return the shopping result rather than spending the
 output budget on thinking. For a responsive voice demo, preload the local model
@@ -133,6 +151,8 @@ The app implements OAuth PKCE with dynamic client registration and a server-side
 4. After returning, Instamart is selected and the app requests saved delivery addresses. If more than one exists, choose by name or number.
 5. Say **“search for milk”**. Three real variants are shown and read aloud; “next”/“previous” navigate results.
 6. Say **“the second one”** to add it to your real Swiggy cart. Say **“show my basket”**, **“change [product name] to two”**, or **“remove [product name]”**.
+
+Say **“change my address”**, **“show me other addresses”**, or **“मेरा पता बदल दीजिए”** to reopen saved delivery choices from any live-shopping screen. Settings also has **Change address**. Choose by number (including “Number 3 वाला पता, चुन लें”), a unique label, or distinctive saved-address details. Repeated labels such as “Other” include their address details in Hindi spoken choices; an ambiguous label asks for a number/details rather than silently picking one. Language-switch commands continue to work inside the picker, and a valid choice resumes the current search or pending item.
 
 Follow-ups use the current search: **“show something in stock”** filters the returned variants and rechecks the same query if none are available. It never searches Swiggy for that sentence or substitutes a different product category. **“show cheaper options”**, **“show all results”**, and **“search again”** retain the product query and delivery address. Filters survive basket/settings navigation and session reloads. A new named product search clears them.
 
@@ -189,3 +209,14 @@ Tests cover purchase-history defaults, page-scoped voice selection, navigation, 
 ## Stack
 
 React + TypeScript + Vite, Express, replaceable OpenAI-compatible LLM adapter, official MCP TypeScript SDK, native macOS speech with browser speech synthesis fallback. Illustrations are local SVGs; Google Fonts is optional and falls back to system fonts.
+## Free hosting on Netlify
+
+The free hosting setup uses **Netlify + Render + Supabase**, with Groq on the backend. Follow [deployment/NETLIFY.md](deployment/NETLIFY.md) for the account steps, database SQL, environment variables, build/upload instructions, and free-tier limits.
+
+Build a frontend deployment kit with:
+
+```sh
+API_ORIGIN=https://YOUR_RENDER_SERVICE.onrender.com npm run package:netlify
+```
+
+Upload `artifacts/netlify/frontend/` to Netlify, or connect the repository using the included `netlify.toml`. Backend credentials belong on Render.

@@ -1,5 +1,6 @@
 import type { Experience, LiveProduct } from "../shared/types.js";
 import type { RecordData } from "./store.js";
+import { conversationalText } from "../shared/commands.js";
 
 export type Refinement = "stock" | "cheaper" | "all" | "refresh" | "alternatives";
 export function refinement(text: string): Refinement | null {
@@ -55,6 +56,17 @@ export function searchTerms(text: string) {
     .replace(/^(?:do you have|can i (?:get|have)|can you (?:show|find|give)(?: me)?|i (?:want|need)|search(?: for)?|find|show(?: me)?|browse|order|add|get(?: me)?)\s+/, "")
     .replace(/^(?:the|some)\s+/, "")
     .replace(/\s+(?:please|to (?:my |the )?(?:cart|basket))$/, "").trim();
+}
+export function contextualProductSearch(text: string, currentQuery: string): string | null {
+  const t = conversationalText(text);
+  if (refinement(t)) return null;
+  const named = t.match(/^(?:do you have|are there|(?:can you )?show(?: me)?)(?: some| any)?\s+options\s+(?:with|for|of)\s+(.+?)(?: please)?$/);
+  if (named && !/\b(?:add|remove|order|cart|basket)\b/.test(named[1])) return named[1];
+  if (!currentQuery) return null;
+  const match = t.match(/^(?:are there(?: any)?|do you have(?: any)?|(?:can you )?show(?: me)?(?: some| any)?|any)\s+([a-z][a-z -]*?)\s+(?:options|ones|versions|alternatives)(?: please)?$/);
+  if (!match || /\b(?:not|no|without|add|remove|order|cart|basket)\b/.test(match[1])) return null;
+  const modifier = match[1].trim();
+  return currentQuery.toLowerCase().includes(modifier) ? currentQuery : `${modifier} ${currentQuery}`;
 }
 export function productMatches(text: string, products: LiveProduct[]) {
   const words = searchTerms(text).replace(/^(?:\d+|one|two|three|four|five)\s+(?:(?:packs?|pieces?|units?)\s+(?:of\s+)?)?/, "")

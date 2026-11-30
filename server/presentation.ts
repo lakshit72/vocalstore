@@ -7,10 +7,10 @@ export function hindiBasket(e: Experience) {
     e.cart.total ? `कुल राशि ${e.cart.total} है।` : "Swiggy से कुल राशि अभी नहीं मिली है।"
   } ${e.cart.warning || ""} कोई ऑर्डर नहीं किया गया है।`;
 }
-export function hindiAddresses(e: Experience) {
+export function hindiAddresses(e: Experience, clarify = false) {
   const p = e.pendingAddressAdd;
-  return `${p ? `अभी सामान नहीं जोड़ा गया है। ${p.quantity} × ${p.product.name}, ${p.product.pack} जोड़ने के लिए पता चुनें। चुना हुआ पता मौजूदा टोकरी पर भी लागू होगा। उपलब्धता और कीमत बदल सकती है। रोकने के लिए “cancel” कहें। ` : ""}कौन सा डिलीवरी पता इस्तेमाल करें? ${
-    e.addresses.map((a, i) => `${i + 1}: ${a.label}`).join("। ")
+  return `${clarify ? "एक पता स्पष्ट नहीं हुआ। विकल्प का नंबर या उस पते की अलग पहचान बताएं। " : ""}${p ? `अभी सामान नहीं जोड़ा गया है। ${p.quantity} × ${p.product.name}, ${p.product.pack} जोड़ने के लिए पता चुनें। चुना हुआ पता मौजूदा टोकरी पर भी लागू होगा। उपलब्धता और कीमत बदल सकती है। रोकने के लिए “cancel” कहें। ` : ""}कौन सा डिलीवरी पता इस्तेमाल करें? ${
+    e.addresses.map((a, i) => `${i + 1}: ${a.label}${e.addresses.filter(other => other.label.trim().toLowerCase() === a.label.trim().toLowerCase()).length > 1 ? `, ${a.address}` : ""}`).join("। ")
   }। पते का नाम या नंबर बोलें।`;
 }
 export function hindiCatalog(e: Experience) {

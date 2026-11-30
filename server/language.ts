@@ -1,11 +1,14 @@
 import { z } from "zod";
-import { llmConfig, modelConnectionError } from "./llm.js";
+import { llmConfig, modelConnectionError, modelHttpError } from "./llm.js";
 import { english, hindi } from "../shared/labels.js";
-import { refinement, dairySearch } from "./context.js";
+import { refinement, dairySearch, contextualProductSearch } from "./context.js";
 import type { LiveProduct, Message } from "../shared/types.js";
-import { matchesPack, requestedPack } from "./selection.js";
+import { matchesPack, requestedPack, numberedSelection } from "./selection.js";
 import { matchRemovals, negatedRemoval } from "./removal.js";
 import type { LiveLine } from "../shared/types.js";
+import { repeatCategory } from "./shopping-memory.js";
+import { addressChangeRequest } from "./addresses.js";
+import { basicCommand, conversationalText } from "../shared/commands.js";
 
 async function generate<T>(schema: z.ZodType<T>, system: string, text: string): Promise<T> {
   const { provider, configured, configurationError, model, baseUrl, key, timeoutMs } = llmConfig();
@@ -24,7 +27,7 @@ async function generate<T>(schema: z.ZodType<T>, system: string, text: string): 
       messages: [{ role: "system", content: `${system}\nReturn only a valid JSON object matching the requested schema.${strictOutput ? "" : `\nJSON schema: ${JSON.stringify(z.toJSONSchema(schema))}`}` }, { role: "user", content: text }],
     }),
   }).catch((error: Error) => { throw modelConnectionError(error); });
-  if (!response.ok) throw new Error(`${provider === "lmstudio" ? "LM Studio" : provider === "groq" ? "Groq" : "Language service"} returned HTTP ${response.status}.${response.status === 404 ? " Check LLM_BASE_URL and the exact LLM_MODEL identifier." : ""} Your basket is saved.`);
+  if (!response.ok) throw await modelHttpError(response);
   const result = await response.json();
   const content = String(result.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
   try { return schema.parse(JSON.parse(content)); } catch { throw new Error("I couldn't understand the language reliably. Please repeat or select a reply language in Settings."); }
@@ -33,6 +36,7 @@ const languageNames: Record<string, string> = {
   english: "en", hindi: "hi", hinglish: "hi", tamil: "ta", telugu: "te", bengali: "bn", bangla: "bn",
   marathi: "mr", gujarati: "gu", kannada: "kn", malayalam: "ml", punjabi: "pa", urdu: "ur", odia: "or",
   français: "fr", french: "fr", spanish: "es", german: "de",
+  अंग्रेजी: "en", अंग्रेज़ी: "en", हिंदी: "hi", हिन्दी: "hi",
 };
 const shortcuts: Record<string, string> = {
   "अगला": "next", "अगले": "next", "पिछला": "previous", "वापस": "back", "रुको": "stop", "रुकें": "stop",
@@ -57,17 +61,46 @@ const nativeLanguages: Record<string, { name: string; script: RegExp }> = {
   ur: { name: "Urdu in native Arabic script", script: /[\u0600-\u06ff]/ },
 };
 export function requestedLanguage(text: string) {
-  const t = clean(text);
-  const match = t.match(/^(?:speak|use|switch to|reply in|talk in|language|change language to)\s+(.+)$/);
-  return match ? languageNames[match[1]] : undefined;
+  const t = conversationalText(text).replace(/\s+/g, " ").replace(/\s+(?:please|from now on)$/, "");
+  if (/\b(?:don't|do not|never|not)\b|नहीं|मत/.test(t)) return undefined;
+  const native = t.match(/^(?:क्या आप |कृपया )?(हिंदी|हिन्दी|अंग्रेजी|अंग्रेज़ी) में (?:बोलो|बोलें|बात करो|बात करें|बात कर सकते हैं|बोल सकते हैं|जवाब दो|जवाब दें|जवाब दीजिए)$/);
+  if (native) return /हिंदी|हिन्दी/.test(native[1]) ? "hi" : "en";
+  const romanized = t.match(/^(.+?) (?:mein|me) (?:bolo|boliye|baat karo)$/);
+  if (romanized) return languageNames[romanized[1]];
+  const prefix = t.replace(/^(?:(?:please|can you|could you|would you|i want to|i would like to|i can|let'?s)\s+)+/, "");
+  const match = prefix.match(/^(?:speak(?: in)?|use|switch(?: (?:my |the |reply )?language)? to|reply in|talk(?: to me)? in|language|(?:change|set) (?:my |the |reply )?language(?: to)?)\s+(.+)$/);
+  return match ? languageNames[match[1].replace(/ language$/, "")] : undefined;
+}
+export function inputScriptLanguage(text: string, current: string): string | undefined {
+  // A model may label mixed “क्या आपके पास bread है?” as English. Resolve
+  // visible native-script prose on the same turn instead of waiting for another.
+  // Devanagari is shared: preserve an explicitly established Marathi context.
+  for (const [code, { script }] of Object.entries(nativeLanguages)) {
+    if (script.test(text)) return code === "hi" && current.split("-")[0] === "mr" ? "mr" : code;
+  }
+  return undefined;
 }
 export async function normalize(text: string, current: string, fromControl = false, context = ""): Promise<{ english: string; language: string }> {
   if (fromControl) return { english: text, language: current };
   const t = clean(text);
+  const language = requestedLanguage(text);
+  if (language) return { english: "change language", language };
+  const control = basicCommand(text);
+  if (control) return { english: control, language: /[\u0900-\u097f]/.test(text) ? "hi" : current };
+  if (addressChangeRequest(text)) return { english: "change address", language: /[\u0900-\u097f]/.test(text) ? "hi" : current };
   let currentQuery = "";
   try { currentQuery = JSON.parse(context || "{}").searchQuery || ""; } catch { /* No structured context. */ }
+  const contextualQuery = contextualProductSearch(text, currentQuery);
+  if (contextualQuery) return { english: `search for ${contextualQuery}`, language: current };
   const dairy = dairySearch(text, currentQuery);
   if (dairy) return { english: `search for ${dairy}`, language: /[\u0900-\u097f]/.test(text) ? "hi" : current };
+  // Bare categories and simple "I want/need" requests are browsing, not
+  // checkout or cart edits. Specific brands, quantities and negations don't
+  // match repeatCategory and still go through full interpretation.
+  const category = repeatCategory(conversationalText(text));
+  if (category && !/^(?:please\s+)?(?:add|order|get|can you get me)\b/.test(t)) {
+    return { english: `search for ${category}`, language: /[\u0900-\u097f]/.test(text) ? "hi" : "en" };
+  }
   if (shortcuts[t]) return { english: shortcuts[t], language: requestedLanguage(shortcuts[t]) || "hi" };
   if (/^(?:my orders|show my orders|order history|show order history)$/.test(t)) return { english: "my orders", language: current };
   const followUp = refinement(t);
@@ -80,8 +113,6 @@ export async function normalize(text: string, current: string, fromControl = fal
     const amount = ({ एक: "1", दो: "2", तीन: "3", one: "1", two: "2", three: "3" } as Record<string, string>)[milkEdit[1]] || milkEdit[1];
     return { english: `change milk to ${amount}`, language: "hi" };
   }
-  const language = requestedLanguage(text);
-  if (language) return { english: "change language", language };
   if (/^(larger text|smaller text|high contrast|normal contrast|normal speed|enable auto send|disable auto send|mute|unmute|speak slower)$/.test(t)) return { english: t, language: current };
   // Familiar navigation words preserve the current language.
   if (/^(?:next|previous|back|stop|repeat|help|home|cart|checkout|yes(?: confirm)?|no|cancel|settings|speak slower|open settings|show my basket|show my cart|show products|go back|switch to demo|switch to swiggy|connect swiggy|change address|(?:the )?(?:first|second|third)(?: one)?|option [1-3])$/.test(t)) return { english: t, language: current };
@@ -98,6 +129,9 @@ Return JSON {"english":"...", "language":"ISO language code"}.
 Detect the user's spoken language; Romanized Hindi or Hinglish -> hi. Mixed speech should use the dominant user's language. Short choices like "second" keep previous language ${current}.
 If user requests another reply language, set language to it and english to "change language".
 Translate navigation too: show basket, next, previous, back, settings, repeat, stop, help, change address.
+Understand the whole conversational request, including acknowledgements and corrections. A request to complete/place the current order or order the current basket means english "complete my order". For example "Okay, thank you. Can you complete my order?" and "No, please place the order and order the current items listed in my cart." both mean complete my order, not product search. This app's completion is simulated. Preserve negations, informational questions and any requested cart edits; never reduce "add milk then complete the order" to completion alone.
+Preserve questions as questions. "Describe item one" and "what does this cost?" request information, never selection/addition/checkout. Translate product descriptions as "describe [reference]", comparisons as "compare [references]", and questions about screen items as "what are these items on my screen". Do not turn greetings, thanks, or help into product searches.
+Resolve the SUBJECT of an information request before its wording. "Tell me about my last order" asks about SAVED ORDER HISTORY, not a product description. Preserve latest/previous versus all orders, any order ID, and the requested fact (items, total, address, date or status). On the orders screen, "how much was it?" and "where was it delivered?" refer to the selected saved order, not the current basket or catalog. Asking about history never means completing or buying another order.
 Ordinary दही/dahi means curd. Requests for plain/normal दही or बिना flavor mean plain curd, not fruit yogurt. Preserve any brand, size, fat or protein requirements. An availability question or "I want [product]" is a search request unless the user explicitly asks to add it. A correction such as "not these; plain yogurt" is a new refined search, not "show products".
 Use current search, displayed options, filters and recent conversation to understand follow-ups.
 When pendingReorder is present, a request for a different brand or product is a SEARCH request. Return "search for [requested product]" and preserve brand, size and quantity details. Do not replace that request with the previous item.
@@ -148,6 +182,12 @@ export async function resolveLiveSelection(
     return { action: "none", productId: null, candidateIds: [], quantity: 1, searchQuery: null };
   }
   if (!products.length) return { action: "none", productId: null, candidateIds: [], quantity: 1, searchQuery: null };
+  const numbered = numberedSelection(original);
+  if (numbered) {
+    const product = products.find(p => p.id === visibleIds[numbered.index - 1]);
+    return { action: product ? "select" : "clarify", productId: product?.id ?? null,
+      candidateIds: product ? [product.id] : [], quantity: numbered.quantity ?? pendingQuantity, searchQuery: null };
+  }
   if (/इनमें\s*से\s*एक|इनमे\s*से\s*एक|कोई\s*एक|any one|one of (?:these|those)/i.test(original)) {
     const visible = products.filter(p => visibleIds.includes(p.id));
     if (visible.length !== 1) return { action: "clarify", productId: null, candidateIds: visible.map(p => p.id), quantity: 1, searchQuery: null };

@@ -71,7 +71,7 @@ try {
         await page.locator("header button").first().click();
         await page.locator(".cart-lines").waitFor();
         assert.equal(writes, 0);
-        await page.locator("#dictation").fill("change address");
+        await page.locator("#dictation").fill("change my address");
         await page.locator("#dictation").press("Enter");
         await page.locator(".address-choice").nth(5).waitFor();
       }
@@ -89,6 +89,67 @@ try {
     }
     assert.deepEqual(errors, []);
     console.log(`${scenario}: passed; simulated writes=${writes}; browser errors=0`);
+    await context.close();
+  }
+  for (const choice of [
+    "Number 3 वाला पता, चुन लें।",
+    "अदर नाम वाला पता, Vaishali Judge Colony वाला पता, select कर लें।",
+  ]) {
+    const saved = [
+      { id: "other-1", label: "Other", address: "12 Park Road, Sector 9" },
+      { id: "home-2", label: "home", address: "20 Garden Road" },
+      { id: "other-3", label: "Other", address: "30 Vaishali, Judge Colony" },
+    ];
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await context.addInitScript(() => localStorage.setItem("vocal-simple-preferences", JSON.stringify({ version: 2, autoSend: true, muted: true, language: "auto" })));
+    const page = await context.newPage();
+    const searches: string[] = [];
+    const record: RecordData = { state: initialState(), requests: {}, experience: {
+      ...initialExperience(), store: "swiggy", view: "addresses", query: "plain curd", addresses: saved,
+    } };
+    const commerce = {
+      connected: async () => true, addresses: async () => saved,
+      liveSearch: async (_sid: string, query: string, id: string) => { assert.equal(query, "plain curd"); searches.push(id); return [product]; },
+      liveCart: async () => { throw new Error("Unexpected basket read"); },
+      updateLiveCart: async () => { throw new Error("Unexpected basket write"); },
+    };
+    let requests = 0;
+    await page.route("**/api/**", async (route: any) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/state") return route.fulfill({ json: { state: record.state, catalog, experience: record.experience, labels: english, provider: "demo", configured: true, swiggyConnected: true } });
+      if (pathname === "/api/speech/voices") return route.fulfill({ json: { voices: [] } });
+      if (pathname === "/api/turn") {
+        requests++;
+        const input = route.request().postDataJSON();
+        return route.fulfill({ json: await turn("browser-test", record, input.text, input.fromControl, input.language, commerce) });
+      }
+      return route.fulfill({ status: 500 });
+    });
+    const say = async (text: string) => {
+      const response = page.waitForResponse((r: any) => new URL(r.url()).pathname === "/api/turn");
+      await page.locator("#dictation").fill(text);
+      return (await response).json();
+    };
+    await page.goto("http://localhost:5173", { waitUntil: "networkidle" });
+    assert.equal((await say("क्या आप हिंदी में बात कर सकते हैं?")).effect, "language");
+    await page.locator(".reply").filter({ hasText: "Vaishali" }).waitFor();
+    assert.equal((await say("कृपया other पर नाम का पता चुन लें।")).experience.view, "addresses");
+    assert.equal(searches.length, 0);
+    assert.equal((await say(choice)).experience.address.id, "other-3");
+    await page.locator(".product").first().waitFor();
+    assert.equal((await say("change my address")).experience.view, "addresses");
+    await page.locator(".address-choice").first().click();
+    await page.locator(".product").first().waitFor();
+    assert.equal(record.experience?.address?.id, "other-1");
+    await page.locator("header button").nth(1).click();
+    await page.getByRole("button", { name: "पता बदलें", exact: true }).click();
+    await page.locator(".address-choice[aria-pressed=true]").waitFor();
+    assert.deepEqual(searches, ["other-3", "other-1"]);
+    const count = requests;
+    await page.reload({ waitUntil: "networkidle" });
+    assert.equal(requests, count);
+    assert.equal(await page.locator(".address-choice").count(), 3);
+    console.log(`duplicate Other / ${choice}: language switch, clarification, selection, change-address command/button and reload passed.`);
     await context.close();
   }
 } finally { await browser.close(); }

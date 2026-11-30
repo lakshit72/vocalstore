@@ -9,11 +9,13 @@ import { interpret, llmConfig } from "./llm.js";
 import { load, locked, save } from "./store.js";
 import * as swiggy from "./swiggy.js";
 import type { Intent } from "../shared/types.js";
-import { initialExperience, turn } from "./conversation.js";
+import { initialExperience } from "./conversation.js";
 import { labelsFor } from "./language.js";
 import { english } from "../shared/labels.js";
 import { nativeVoices, synthesize } from "./speech.js";
 import { recoverSearch } from "./context.js";
+import { resetSession } from "./reset.js";
+import { runRecordedTurn, startTurnJob, getTurnJob, forgetTurnJobs, InterruptedTurn } from "./turn-jobs.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -27,13 +29,14 @@ app.use((req, res, next) => {
     try {
       const origin = new URL(req.headers.origin);
       const localDevelopment = process.env.NODE_ENV !== "production" && ["http://localhost:5173", "http://127.0.0.1:5173"].includes(origin.origin);
-      if (origin.host !== req.headers.host && !localDevelopment) return void res.status(403).json({ error: "Cross-origin requests aren't allowed." });
+      const publicOrigin = process.env.PUBLIC_ORIGIN && new URL(process.env.PUBLIC_ORIGIN).origin;
+      if (origin.host !== req.headers.host && origin.origin !== publicOrigin && !localDevelopment) return void res.status(403).json({ error: "Cross-origin requests aren't allowed." });
     } catch { return void res.status(403).json({ error: "Invalid origin." }); }
   }
   let id = req.headers.cookie?.match(/(?:^|;\s*)vocal_session=([a-f0-9-]{36})(?:;|$)/)?.[1];
   if (!id) {
     id = randomUUID();
-    res.cookie("vocal_session", id, { httpOnly: true, sameSite: "lax", secure: req.secure, maxAge: 30 * 86400000, path: "/" });
+    res.cookie("vocal_session", id, { httpOnly: true, sameSite: "lax", secure: req.secure || process.env.NODE_ENV === "production", maxAge: 30 * 86400000, path: "/" });
   }
   res.locals.sid = id;
   if (req.path.startsWith("/api")) res.setHeader("Cache-Control", "no-store");
@@ -65,18 +68,20 @@ app.post("/api/turn", async (req, res) => {
     language: z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$/).optional(),
   }).parse(req.body);
   const sid = res.locals.sid as string;
-  const result = await locked(sid, async () => {
-    const record = await load(sid);
-    if (record.turns?.[input.requestId]) return record.turns[input.requestId];
-    const response = await turn(sid, record, input.text, input.fromControl, input.language);
-    // Snapshot each result; later turns must not alter cached request outcomes.
-    record.turns ??= {};
-    record.turns[input.requestId] = structuredClone(response);
-    for (const id of Object.keys(record.turns).slice(0, -15)) delete record.turns[id];
-    await save(sid, record);
-    return response;
-  });
-  res.json(result);
+  if (req.query.async === "1") {
+    startTurnJob(sid, input);
+    res.status(202).json({ status: "pending", pollUrl: `/api/turn/${input.requestId}` });
+    return;
+  }
+  res.json(await runRecordedTurn(sid, input));
+});
+app.get("/api/turn/:requestId", async (req, res) => {
+  const id = z.string().uuid().parse(req.params.requestId);
+  const job = await getTurnJob(res.locals.sid, id);
+  if (!job) return void res.status(404).json({ error: "This request was not found. Check your basket before submitting another shopping action." });
+  if (job.status === "pending") return void res.status(202).json({ status: "pending", pollUrl: `/api/turn/${id}` });
+  if (job.status === "failed") return void res.status(409).json({ error: job.error });
+  res.json(job.result);
 });
 const bodySchema = z.object({ text: z.string().trim().min(1).max(2000), requestId: z.string().uuid() });
 app.post("/api/chat", async (req, res) => {
@@ -138,16 +143,21 @@ app.post("/api/chat", async (req, res) => {
   });
   res.json(result);
 });
-app.post("/api/reset", async (_req, res) => {
-  await locked(res.locals.sid, () => save(res.locals.sid, { state: initialState(), requests: {} }));
-  res.json({ ok: true });
+app.post("/api/reset", async (req, res) => {
+  const input = z.object({ requestId: z.string().uuid().optional(), language: z.string().optional() }).parse(req.body ?? {});
+  const result = await locked(res.locals.sid, async () => {
+    const result = await resetSession(res.locals.sid, input.language, input.requestId);
+    forgetTurnJobs(res.locals.sid);
+    return result;
+  });
+  res.json({ ok: true, ...result });
 });
-app.post("/api/swiggy/connect", async (_req, res) => res.json({ url: await swiggy.begin(res.locals.sid) }));
+app.post("/api/swiggy/connect", async (_req, res) => res.json({ url: await locked(res.locals.sid, () => swiggy.begin(res.locals.sid)) }));
 app.get("/api/swiggy/callback", async (req, res) => {
   try {
     if (req.query.error) throw new Error("Swiggy sign-in was not completed.");
-    await swiggy.finish(res.locals.sid, z.string().parse(req.query.state), z.string().parse(req.query.code));
     await locked(res.locals.sid, async () => {
+      await swiggy.finish(res.locals.sid, z.string().parse(req.query.state), z.string().parse(req.query.code));
       const record = await load(res.locals.sid);
       record.experience ??= initialExperience();
       record.experience.store = "swiggy";
@@ -162,12 +172,12 @@ app.get("/api/swiggy/callback", async (req, res) => {
 });
 app.post("/api/swiggy/search", async (req, res) => {
   const { query, addressId } = z.object({ query: z.string().trim().min(1).max(200), addressId: z.string().min(1) }).parse(req.body);
-  res.json({ products: await swiggy.liveSearch(res.locals.sid, query, addressId) });
+  res.json({ products: await locked(res.locals.sid, () => swiggy.liveSearch(res.locals.sid, query, addressId)) });
 });
 app.use(express.static(path.resolve("dist")));
 app.get("/{*path}", (_req, res) => res.sendFile(path.resolve("dist/index.html")));
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const validation = error instanceof z.ZodError;
-  res.status(validation ? 400 : 502).json({ error: validation ? "Please check your request and try again." : error.message || "Something went wrong. Please try again." });
+  res.status(validation ? 400 : error instanceof InterruptedTurn ? 409 : 502).json({ error: validation ? "Please check your request and try again." : error.message || "Something went wrong. Please try again." });
 });
 app.listen(Number(process.env.PORT || 3001), "0.0.0.0", () => console.log(`Vocal Store API ready on port ${process.env.PORT || 3001}`));

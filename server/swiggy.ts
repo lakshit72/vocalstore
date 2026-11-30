@@ -8,12 +8,18 @@ import { SwiggyConnections, SwiggyRateLimit } from "./swiggy-connection.js";
 const connections = new SwiggyConnections();
 
 type Auth = { access_token: string; refresh_token?: string; expiresAt: number };
-type Stored = { auth?: Auth; pending?: { state: string; verifier: string; clientId: string; redirect: string; createdAt: number } };
+type Stored = { useOAuth?: boolean; auth?: Auth; pending?: { state: string; verifier: string; clientId: string; redirect: string; createdAt: number } };
 const base = () => (process.env.SWIGGY_BASE_URL || "https://mcp.swiggy.com").replace(/\/$/, "");
 const redirect = () => process.env.SWIGGY_REDIRECT_URI || "http://localhost:5173/api/swiggy/callback";
 export async function connected(sid: string) {
-  if (process.env.SWIGGY_ACCESS_TOKEN) return true;
-  return Boolean((await getSecret<Stored>(sid))?.auth);
+  const stored = await getSecret<Stored>(sid);
+  return Boolean(stored?.auth || (!stored?.useOAuth && process.env.SWIGGY_ACCESS_TOKEN));
+}
+export async function disconnect(sid: string) {
+  // Atomically replace tokens and pending OAuth state with a non-secret marker.
+  // Opt out of a server-wide development token too, so reset really signs out.
+  await putSecret(sid, { useOAuth: true } satisfies Stored);
+  await connections.reset(sid);
 }
 async function post(url: string, body: unknown) {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
@@ -50,12 +56,13 @@ export async function finish(sid: string, state: string, code: string) {
   if (!entry || entry.state !== state || Date.now() - entry.createdAt > 600000) throw new Error("This login expired or was opened in another browser. Connect Swiggy again.");
   const token = await post(`${base()}/auth/token`, { grant_type: "authorization_code", code, code_verifier: entry.verifier, redirect_uri: entry.redirect, client_id: entry.clientId });
   if (!token.access_token) throw new Error("Swiggy didn't return an access token.");
-  await putSecret(sid, { auth: { ...token, expiresAt: Date.now() + (token.expires_in || 3600) * 1000 } });
+  await putSecret(sid, { useOAuth: true, auth: { ...token, expiresAt: Date.now() + (token.expires_in || 3600) * 1000 } });
+  await connections.reset(sid);
 }
 async function access(sid: string, refresh = false): Promise<string> {
-  if (process.env.SWIGGY_ACCESS_TOKEN) return process.env.SWIGGY_ACCESS_TOKEN;
   const stored = await getSecret<Stored>(sid);
   const auth = stored?.auth;
+  if (!auth && !stored?.useOAuth && process.env.SWIGGY_ACCESS_TOKEN) return process.env.SWIGGY_ACCESS_TOKEN;
   if (!auth) throw new Error("Connect Swiggy to see real Instamart products. Your demo basket stays separate.");
   if (refresh || auth.expiresAt < Date.now() + 60000) {
     if (!auth.refresh_token) throw new Error("Your Swiggy login expired. Please reconnect.");

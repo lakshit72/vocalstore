@@ -54,7 +54,9 @@ export type Experience = {
   pendingSelection?: { productIds: string[]; quantity: number };
   pendingAddressAdd?: { product: LiveProduct; quantity: number; replace: boolean };
   pendingReorder?: { item: LiveLine; query: string };
+  productInfo?: { context: string; ids: string[]; kind: "describe" | "price" | "pack" | "availability" | "details" | "compare"; awaitingChoice: boolean };
   orderHistory?: CompletedOrder[];
+  selectedOrderId?: string;
   homeAfterOrder?: boolean;
   cart: LiveCart | null;
   addresses: Address[];
@@ -68,7 +70,7 @@ export type TurnResult = {
   experience: Experience;
   reply: string;
   language: string;
-  effect?: "connect" | "stop" | "slower" | "larger" | "contrast" | "mute" | "unmute" | "language" | "smaller" | "normalContrast" | "normalSpeed" | "autoSendOn" | "autoSendOff";
+  effect?: "connect" | "reset" | "stop" | "slower" | "larger" | "contrast" | "mute" | "unmute" | "language" | "smaller" | "normalContrast" | "normalSpeed" | "autoSendOn" | "autoSendOff";
   labels: Record<string, string>;
   warning?: string;
   swiggyConnected: boolean;
