@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vocal Store — Just say the word</title><link rel="stylesheet" href="deck.css"></head><body>
+
+<section class="slide cover">
+  <div class="brand"><svg viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M3 12v6m6-13v20m6-17v14m6-19v24m6-15v6"/></svg>vocal<i>store</i>.</div>
+  <div class="intro"><div class="kicker">Voice-first shopping · Built for India</div><h1>Everyday essentials.<br>In your own<br><span class="accent">words.</span></h1><p class="lede">A multilingual shopping companion that turns conversation into a grocery basket.</p><div class="sub"><span class="pill">Wispr Flow input</span><span class="pill">Live Instamart integration</span></div></div>
+  <div class="hero-art"><div class="ring"></div><div class="ring r2"></div><div class="ring r3"></div><span class="dot"></span><span class="dot two"></span><div class="orb"><div class="wave"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div></div><div class="floating top"><small>YOU</small>“कुछ मखाने दिखाइए।”</div><div class="floating bottom"><small>VOCAL STORE · ILLUSTRATIVE EXCHANGE</small>“कौन सा पैक चाहिए?”<br><span style="font-size:18px;color:#66776b">Which pack would you like?</span></div></div>
+  <div class="footer"><b>Vocal Store / Hackathon pitch</b><span>30 November 2026</span><span class="folio">01 / 12</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">01 / The access problem</div><h2>Buying groceries should not require<br>mastering an interface.</h2>
+  <div class="problem-layout"><div><div class="stat">1 in 6</div><p class="stat-copy">people globally experience significant disability.</p><p class="micro muted" style="margin-top:22px">WHO estimate: 1.3 billion people.<br>Context for inclusive design—not our addressable market. [1]</p></div><div>
+    <div class="barrier"><span class="num">01</span><div><h3>Seeing and targeting</h3><p>Dense catalogs, small controls and repeated navigation can create barriers for people with low vision or limited dexterity.</p></div></div>
+    <div class="barrier"><span class="num">02</span><div><h3>Reading and translating</h3><p>Product names, pack sizes and prices add cognitive effort when the interface is not in the shopper’s preferred language.</p></div></div>
+    <div class="barrier"><span class="num">03</span><div><h3>Recovering from mistakes</h3><p>A wrong variant or quantity should be easy to correct without starting the task again.</p></div></div>
+  </div></div>
+  <div class="bottom-note">Initial focus: shoppers comfortable speaking Hindi or English who find conventional shopping interfaces difficult.</div>
+  <div class="footer"><b>Vocal Store / Opportunity</b><span>[1] WHO, Disability fact sheet, 2023</span><span class="folio">02 / 12</span></div>
+</section>
+
+<section class="slide">
+  <div class="product-left"><div class="kicker">02 / The product</div><h2>One conversation.<br>A clear next step.</h2><p class="lede" style="font-size:25px">An orb, a spoken reply and three numbered choices.</p>
+    <div class="principle"><h3>Speak to move forward</h3><p>Search, choose, change quantity, remove items and read the basket.</p></div>
+    <div class="principle"><h3>Keep the interface quiet</h3><p>Basket and settings appear when requested. Larger text and high contrast remain available.</p></div>
+    <div class="principle"><h3>Keep another way in</h3><p>Keyboard controls, text input and screen-reader announcements complement speech.</p></div>
+  </div>
+  <div class="product-frame"><div class="window-bar"><span></span><span></span><span></span></div><img src="assets/product-demo.png" alt="Actual Vocal Store interface with orb and three sample grocery products"></div>
+  <div class="caption">Actual product screenshot · Demo Store · Sample prices</div>
+  <div class="footer"><b>Vocal Store / Experience</b><span>Wispr’s system shortcut starts dictation; the webpage does not control its microphone.</span><span class="folio">03 / 12</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">03 / A task, completed through conversation</div><h2>“The one with two packets.”<br><span class="accent">The right variant. The right quantity.</span></h2>
+  <div class="journey"><div class="conversation">
+    <div class="bubble user"><small>SHOPPER</small>“कुछ मखाने दिखाइए।”<div class="translation">Show me some makhana.</div></div>
+    <div class="bubble"><small>VOCAL STORE</small>Two relevant choices:<br><b>57 g</b> &nbsp; or &nbsp; <b>57 g × 2</b></div>
+    <div class="bubble user"><small>SHOPPER</small>“Please add the one<br>which has two packets.”</div>
+  </div><div class="receipt"><span class="tag">Selection resolved</span><h3>Let’s Try Peri Roasted Makhana</h3><div class="pack">57 g × 2</div><div class="line"><span>Selected variant</span><b>Two-pack</b></div><div class="line"><span>Units to add</span><b>1</b></div><p class="explain">Pack contents and basket quantity are different facts. The original utterance is checked against the actual product variants before a cart update.</p></div></div>
+  <div class="footer"><b>Vocal Store / Product detail matters</b><span>Based on a development regression case; this diagram is not a live price quote.</span><span class="folio">04 / 12</span></div>
+</section>
+
+<section class="slide dark">
+  <div class="kicker">04 / Where the engineering earns trust</div><h2>Conversation can be flexible.<br><span class="accent">Shopping actions must be precise.</span></h2>
+  <div class="three-rules">
+    <div class="rule-card"><div class="icon-num">01</div><h3>Keep the task</h3><p class="said">“Show something<br>in stock.”</p><p class="does">Refine the current product search. Keep its address and filters. If nothing matches, say so.</p></div>
+    <div class="rule-card"><div class="icon-num">02</div><h3>Keep the details</h3><p class="said">“50 g दो वाली.”</p><p class="does">Match the two-pack SKU. Preserve size, multipack count and cart quantity independently.</p></div>
+    <div class="rule-card"><div class="icon-num">03</div><h3>Keep the result honest</h3><p class="said">“Remove both<br>of them.”</p><p class="does">Resolve every named basket line. Compare before and after. Report removed and retained items separately.</p></div>
+  </div>
+  <div class="bottom-note" style="color:#bfd1c0">Ambiguous choices ask a focused question. Removal has its own execution path and cannot fall through to adding.</div>
+  <div class="footer"><b>Vocal Store / Differentiation</b><span>Intent + state + validated commerce operations</span><span class="folio">05 / 12</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">05 / Architecture</div><h2>A conversational layer over<br>real commerce infrastructure.</h2>
+  <div class="architecture"><div class="pipeline">
+    <div class="node"><span class="eyebrow">INPUT</span><h3>Wispr Flow</h3><p>Desktop dictation inserts text into the focused composer.</p></div><div class="arrow">→</div>
+    <div class="node"><span class="eyebrow">INTERFACE</span><h3>React web app</h3><p>Automatic submission, numbered choices and voice navigation.</p></div><div class="arrow">→</div>
+    <div class="node core"><span class="eyebrow">ORCHESTRATION</span><h3>State + intent engine</h3><p>Original-language intent, exact variants, session history and explicit mutation rules.</p></div><div class="arrow">→</div>
+    <div class="node"><span class="eyebrow">COMMERCE</span><h3>Swiggy MCP / Demo</h3><p>Live catalog and basket via OAuth, or an independent sample store.</p></div>
+  </div><div class="return-path"><span>← &nbsp; Spoken reply + visible result</span><span>Language-aware presentation ← provider response</span></div>
+  <div class="arch-notes"><div><h3>Replaceable language model</h3><p>LM Studio locally, Groq or another OpenAI-compatible endpoint.</p></div><div><h3>Explicit state and validation</h3><p>Persisted search and basket; schema validation and request-ID deduplication.</p></div><div><h3>Device-based speech</h3><p>Native macOS speech on this setup; matching browser voices elsewhere.</p></div></div></div>
+  <div class="footer"><b>Vocal Store / Built to be inspected</b><span>No Wispr transcription API is used.</span><span class="folio">06 / 12</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">06 / Evidence, not promises</div><h2>A working prototype,<br>tested against real failure cases.</h2>
+  <div class="proof-layout"><div class="proof-stat"><strong>57</strong><p>automated tests<br>passing</p><div class="rule"></div><p style="font-size:22px">Production build passes.</p><p class="micro">Local verification, 30 Nov 2026.<br>Test count measures engineering coverage, not user adoption or accessibility certification.</p></div>
+  <table class="evidence"><thead><tr><th>Capability</th><th>Evidence and scope</th></tr></thead><tbody>
+    <tr><td>Live commerce</td><td>Instamart browsing and cart changes exercised with a development account. No live checkout.</td></tr>
+    <tr><td>Multilingual flow</td><td>English/Hindi shopping and corrections checked with the local model; Tamil text replies also checked.</td></tr>
+    <tr><td>Reliable interaction</td><td>Auto-submit, Hindi composition, interruption and browser audio playback checked.</td></tr>
+    <tr><td>Regression recovery</td><td>Tests cover pack ambiguity, address-ID formats, stock follow-ups, duplicate requests and partial removals.</td></tr>
+  </tbody></table></div>
+  <div class="footer"><b>Vocal Store / Prototype maturity</b><span>Accessibility user trials and independent performance benchmarks are next.</span><span class="folio">07 / 12</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">07 / Adoption strategy</div><h2>Start with a specific need.<br>Build toward a reusable access layer.</h2>
+  <div class="adoption"><div class="steps">
+    <div class="step"><span class="eyebrow">INITIAL USER</span><h3>Shoppers who need a simpler route</h3><p>Hindi/English-speaking people who find visual navigation or fine-motor interaction difficult.</p></div>
+    <div class="step"><span class="eyebrow">FIRST CHANNEL · PROPOSED</span><h3>Assisted onboarding, independent use</h3><p>Work with accessibility groups and caregiver networks to recruit and observe a small pilot.</p></div>
+    <div class="step"><span class="eyebrow">EXPANSION · PROPOSED</span><h3>Merchant-integrated voice journeys</h3><p>Explore an embedded conversational interface for retailers that want to improve task completion.</p></div>
+  </div><div class="position"><span class="tag">Product position</span><h3>From understanding a request<br>to maintaining a basket.</h3><p>The integration value sits between dictation, the language model and the merchant’s operational rules.</p><div class="rule"></div><p><b>Business hypothesis:</b> B2B integration or licensing, validated through merchant pilots.</p><p class="small">No revenue, partnerships or market share are claimed. The first milestone is demonstrated user value.</p></div></div>
+  <div class="footer"><b>Vocal Store / A focused path to impact</b><span>Distribution and commercial model are hypotheses to test.</span><span class="folio">08 / 12</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">08 / The next validation cycle</div><h2>Measure independence,<br>not just successful API calls.</h2>
+  <div class="roadmap">
+    <div class="phase"><span class="tag">NEXT · USER VALIDATION</span><h3>Observe real shopping tasks</h3><p>Recruit 10–15 pilot participants.<br>Compare assisted versus independent completion.<br>Include corrections and interruptions.</p></div>
+    <div class="phase"><span class="tag light">NEXT · RELIABILITY</span><h3>Reduce friction per turn</h3><p>Measure response latency.<br>Expand dialect and pack-size tests.<br>Improve recovery when provider actions only partly succeed.</p></div>
+    <div class="phase"><span class="tag light">LATER · DISTRIBUTION</span><h3>Validate a deployment path</h3><p>Test mobile dictation setup.<br>Verify clean Docker deployment.<br>Explore a merchant pilot before live payment flows.</p></div>
+  </div>
+  <div class="boundary"><strong>Success measures</strong><p>Task completion without assistance · correct SKU and quantity · time to recover from a mistake · user confidence</p></div>
+  <div class="boundary" style="margin-top:15px"><strong>Current boundaries</strong><p>Wispr shortcut and login setup required. Multilingual replies need an LLM. Translation and latency still vary. Live checkout is intentionally excluded.</p></div>
+  <div class="footer"><b>Vocal Store / Proposed roadmap</b><span>Pilot size is a plan, not a completed study.</span><span class="folio">09 / 12</span></div>
+</section>
+
+<section class="slide dark closing">
+  <div class="brand"><svg viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M3 12v6m6-13v20m6-17v14m6-19v24m6-15v6"/></svg>vocal<i>store</i>.</div>
+  <div class="kicker">Just say the word.</div><h2>Make everyday shopping<br><span class="accent">a little more independent.</span></h2>
+  <p class="lede">A working starting point for people who would rather speak their way through a task.</p>
+  <p class="ask">Try the journey: search → choose → correct → review.</p>
+  <p class="repo"><a href="https://github.com/lakshit72/vocalstore">github.com/lakshit72/vocalstore ↗</a></p>
+  <div class="orb"><div class="wave"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div></div>
+  <div class="footer"><b>Vocal Store / Open-source prototype</b><span>Seeking accessibility feedback and a small pilot.</span><span class="folio">10 / 12</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Appendix A / For judges</div><h2>Two ways to evaluate.<br>Clear requirements for each.</h2>
+  <div class="run-columns"><div class="run-panel"><span class="tag">NO MODEL KEY REQUIRED</span><h3>Demo Store</h3><p>Sample catalog, bounded English commands, basket editing and simulated checkout.</p><div class="code">npm ci<br>npm run dev</div><p class="small muted">Open localhost:5173. Typing works immediately. For speech input, install and sign into Wispr Flow separately.</p></div>
+  <div class="run-panel"><span class="tag light">CONFIGURED EXPERIENCE</span><h3>Multilingual + Instamart</h3><p>Use LM Studio or a configured hosted model. Connect Swiggy with phone/OTP and select a saved address.</p><div class="code">LLM_PROVIDER=groq | lmstudio<br>Configure using .env.example</div><p class="small muted">Keys stay server-side. Live product availability depends on address. The real cart changes; payment is not enabled.</p></div></div>
+  <div class="boundary"><strong>Docker</strong><p><code>docker compose up --build</code> is provided. A clean Docker run still needs verification before submission. macOS native speech is unavailable inside Linux containers; browser speech is the fallback.</p></div>
+  <div class="footer"><b>Vocal Store / Reproducibility</b><span>Do not include .env, stored credentials or personal shopping history in submission files.</span><span class="folio">11 / 12</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Appendix B / Sources and claim boundaries</div><h2>What this pitch is based on.</h2>
+  <div class="sources"><div>
+    <div class="source"><h3><span class="source-label">[1]</span>Disability context</h3><p>WHO, “Disability,” 7 March 2023: an estimated 1.3 billion people, or 1 in 6 globally, experience significant disability. Not an India market-size estimate.</p><a href="https://www.who.int/news-room/fact-sheets/detail/disability-and-health">who.int · Disability fact sheet ↗</a></div>
+    <div class="source"><h3><span class="source-label">[2]</span>Commerce integration contract</h3><p>Swiggy Instamart MCP: saved addresses, product search, cart readback and cart updates. This project is an integration, not a claimed Swiggy partnership.</p><a href="https://mcp.swiggy.com/builders/docs/reference/instamart/index.md">mcp.swiggy.com · Instamart reference ↗</a></div>
+    <div class="source"><h3><span class="source-label">[3]</span>Public project</h3><p>Implementation, setup and documented limitations.</p><a href="https://github.com/lakshit72/vocalstore">github.com/lakshit72/vocalstore ↗</a></div>
+  </div><div>
+    <div class="source"><h3>Engineering evidence</h3><p>Local run on 30 November 2026: 57 tests passed; production build passed. Unit, contract and mocked regression tests are distinct from live account checks.</p><p class="path">server/*.test.ts · npm test · npm run build</p></div>
+    <div class="source"><h3>Visual and product evidence</h3><p>Screenshot: actual app in a fresh Demo Store session. Diagrams: original deck artwork. Conversation example: reconstructed from a development case. No private account details are shown.</p></div>
+    <div class="source"><h3>What is not claimed</h3><p>No completed accessibility pilot, clinical validation, customer traction, certified accessibility compliance or guaranteed all-language coverage. No live checkout or native mobile app.</p></div>
+  </div></div>
+  <div class="footer"><b>Vocal Store / Evidence notes</b><span>Sources checked 30 November 2026 · Fonts: Manrope, DM Sans, Noto Sans Devanagari (OFL)</span><span class="folio">12 / 12</span></div>
+</section>
+</body></html>

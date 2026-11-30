@@ -1,25 +1,30 @@
 import { z } from "zod";
-import { llmConfig } from "./llm.js";
+import { llmConfig, modelConnectionError } from "./llm.js";
 import { english, hindi } from "../shared/labels.js";
-import { refinement } from "./context.js";
+import { refinement, dairySearch } from "./context.js";
 import type { LiveProduct, Message } from "../shared/types.js";
 import { matchesPack, requestedPack } from "./selection.js";
 import { matchRemovals, negatedRemoval } from "./removal.js";
 import type { LiveLine } from "../shared/types.js";
 
 async function generate<T>(schema: z.ZodType<T>, system: string, text: string): Promise<T> {
-  const { provider, configured, model, baseUrl, key, timeoutMs } = llmConfig();
-  if (provider === "demo" || !configured) throw new Error("Connect an LLM in .env for multilingual conversation.");
+  const { provider, configured, configurationError, model, baseUrl, key, timeoutMs } = llmConfig();
+  if (!configured) throw new Error(configurationError);
+  if (provider === "demo") throw new Error("Connect an LLM in .env for multilingual conversation.");
+  const strictOutput = provider === "lmstudio" || (provider === "groq" && /^openai\/gpt-oss-(?:20b|120b)$/.test(model));
   const response = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
     method: "POST", signal: AbortSignal.timeout(timeoutMs),
     headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
     body: JSON.stringify({
       model, temperature: 0, max_tokens: 4000,
-      ...(provider === "lmstudio" ? { reasoning_effort: "none", response_format: { type: "json_schema", json_schema: { name: "localized_output", strict: true, schema: z.toJSONSchema(schema) } } } : { response_format: { type: "json_object" } }),
-      messages: [{ role: "system", content: system }, { role: "user", content: text }],
+      ...(provider === "lmstudio" ? { reasoning_effort: "none" } : {}),
+      response_format: strictOutput ? { type: "json_schema", json_schema: { name: "localized_output", strict: true, schema: z.toJSONSchema(schema) } } : { type: "json_object" },
+      // Hosted JSON mode (including Groq) requires the literal word JSON.
+      // Enforce centrally so every schema-backed caller satisfies the contract.
+      messages: [{ role: "system", content: `${system}\nReturn only a valid JSON object matching the requested schema.${strictOutput ? "" : `\nJSON schema: ${JSON.stringify(z.toJSONSchema(schema))}`}` }, { role: "user", content: text }],
     }),
-  });
-  if (!response.ok) throw new Error(`Language service returned ${response.status}. Your basket is saved.`);
+  }).catch((error: Error) => { throw modelConnectionError(error); });
+  if (!response.ok) throw new Error(`${provider === "lmstudio" ? "LM Studio" : provider === "groq" ? "Groq" : "Language service"} returned HTTP ${response.status}.${response.status === 404 ? " Check LLM_BASE_URL and the exact LLM_MODEL identifier." : ""} Your basket is saved.`);
   const result = await response.json();
   const content = String(result.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
   try { return schema.parse(JSON.parse(content)); } catch { throw new Error("I couldn't understand the language reliably. Please repeat or select a reply language in Settings."); }
@@ -59,7 +64,12 @@ export function requestedLanguage(text: string) {
 export async function normalize(text: string, current: string, fromControl = false, context = ""): Promise<{ english: string; language: string }> {
   if (fromControl) return { english: text, language: current };
   const t = clean(text);
+  let currentQuery = "";
+  try { currentQuery = JSON.parse(context || "{}").searchQuery || ""; } catch { /* No structured context. */ }
+  const dairy = dairySearch(text, currentQuery);
+  if (dairy) return { english: `search for ${dairy}`, language: /[\u0900-\u097f]/.test(text) ? "hi" : current };
   if (shortcuts[t]) return { english: shortcuts[t], language: requestedLanguage(shortcuts[t]) || "hi" };
+  if (/^(?:my orders|show my orders|order history|show order history)$/.test(t)) return { english: "my orders", language: current };
   const followUp = refinement(t);
   if (followUp) return {
     english: { stock: "show in stock", cheaper: "show cheaper options", all: "show all results", refresh: "search again", alternatives: "show alternatives" }[followUp],
@@ -77,7 +87,7 @@ export async function normalize(text: string, current: string, fromControl = fal
   if (/^(?:next|previous|back|stop|repeat|help|home|cart|checkout|yes(?: confirm)?|no|cancel|settings|speak slower|open settings|show my basket|show my cart|show products|go back|switch to demo|switch to swiggy|connect swiggy|change address|(?:the )?(?:first|second|third)(?: one)?|option [1-3])$/.test(t)) return { english: t, language: current };
   const config = llmConfig();
   if (config.provider === "demo" || !config.configured) {
-    if (/[^\u0000-\u007f]/.test(text)) throw new Error("Multilingual understanding needs an LLM connection. English demo commands still work.");
+    if (/[^\u0000-\u007f]/.test(text)) throw new Error(config.configurationError || "Multilingual understanding needs an LLM connection. English demo commands still work.");
     return { english: text, language: current };
   }
   // Simple, unambiguous English input avoids an unnecessary model round trip.
@@ -88,7 +98,9 @@ Return JSON {"english":"...", "language":"ISO language code"}.
 Detect the user's spoken language; Romanized Hindi or Hinglish -> hi. Mixed speech should use the dominant user's language. Short choices like "second" keep previous language ${current}.
 If user requests another reply language, set language to it and english to "change language".
 Translate navigation too: show basket, next, previous, back, settings, repeat, stop, help, change address.
+Ordinary दही/dahi means curd. Requests for plain/normal दही or बिना flavor mean plain curd, not fruit yogurt. Preserve any brand, size, fat or protein requirements. An availability question or "I want [product]" is a search request unless the user explicitly asks to add it. A correction such as "not these; plain yogurt" is a new refined search, not "show products".
 Use current search, displayed options, filters and recent conversation to understand follow-ups.
+When pendingReorder is present, a request for a different brand or product is a SEARCH request. Return "search for [requested product]" and preserve brand, size and quantity details. Do not replace that request with the previous item.
 The current structured search and displayed options take priority over older conversation messages.
 If the user asks for available/in-stock alternatives to the current results, return english "show in stock". This includes "none of these are in stock, show something available". Never turn this into a new product search.
 For cheaper versions of current results use "show cheaper options"; to remove filters use "show all results"; to recheck availability use "search again"; for other options of the same product use "show alternatives".

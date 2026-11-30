@@ -1,10 +1,11 @@
 import { randomBytes, createHash } from "node:crypto";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { z } from "zod";
 import type { Address, LiveCart, LiveLine, LiveProduct } from "../shared/types.js";
 import { getSecret, putSecret } from "./vault.js";
 import { removalOutcomes } from "./removal.js";
+import { SwiggyConnections, SwiggyRateLimit } from "./swiggy-connection.js";
+
+const connections = new SwiggyConnections();
 
 type Auth = { access_token: string; refresh_token?: string; expiresAt: number };
 type Stored = { auth?: Auth; pending?: { state: string; verifier: string; clientId: string; redirect: string; createdAt: number } };
@@ -77,28 +78,33 @@ export function unpack(result: Record<string, unknown>): Record<string, any> {
   return payload.data ?? payload;
 }
 type Call = (name: string, args: Record<string, unknown>) => Promise<Record<string, any>>;
+export function commerceFailure(error: { code?: number; status?: number; message?: string }, mutating: boolean): Error {
+  if (error.code === 429 || error.status === 429 || /\b429\b|rate.limit/i.test(error.message ?? "")) {
+    const reason = error instanceof SwiggyRateLimit ? error.message : "Swiggy is rate limiting requests (429). Its reset time is unknown.";
+    return new Error(`${reason}${mutating ? " The cart change wasn't verified; read your basket before retrying it." : " No cart change was sent."}`);
+  }
+  if (mutating) return new Error(`Swiggy didn't confirm the cart change.${error.message?.startsWith("Swiggy:") ? ` ${error.message.slice(0, 300)}` : ""} Say “show my basket” to check it before trying again.`);
+  return error instanceof Error ? error : new Error(error.message || "Swiggy is unavailable. Please try again.");
+}
 async function session<T>(sid: string, task: (call: Call) => Promise<T>, retry = true): Promise<T> {
-  const token = await access(sid);
-  const client = new Client({ name: "vocal-store", version: "2.0.0" });
   let mutating = false;
   try {
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${base()}/im`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }), { timeout: 15000 });
-    const { tools } = await client.listTools({}, { timeout: 15000 });
-    return await task(async (name, args) => {
-      if (!["get_addresses", "search_products", "get_cart", "update_cart"].includes(name)) throw new Error("This commerce action isn't enabled.");
-      if (!tools.some(t => t.name === name)) throw new Error(`Your Swiggy account doesn't expose ${name}. Check your builder access.`);
-      if (name === "update_cart") mutating = true;
+    connections.check(sid);
+    const token = await access(sid);
+    return await connections.run(sid, `${base()}/im`, token, async ({ client, tools }) => task(async (name, args) => {
+      if (!["get_addresses", "search_products", "get_cart", "update_cart", "clear_cart"].includes(name)) throw new Error("This commerce action isn't enabled.");
+      if (!tools.has(name)) throw new Error(`Your Swiggy account doesn't expose ${name}. Check your builder access.`);
+      if (name === "update_cart" || name === "clear_cart") mutating = true;
       return unpack(await client.callTool({ name, arguments: args }, undefined, { timeout: 20000 }));
-    });
+    }));
   } catch (error) {
     const e = error as { code?: number; status?: number; message?: string };
     if (retry && !mutating && (e.code === 401 || e.status === 401 || e.code === -32001)) {
       await access(sid, true);
       return session(sid, task, false);
     }
-    if (mutating) throw new Error("Swiggy didn't confirm the cart update. Say “show my basket” to check it before trying again.");
-    throw error;
-  } finally { await client.close().catch(() => {}); }
+    throw commerceFailure(e, mutating);
+  }
 }
 export async function addresses(sid: string): Promise<Address[]> {
   return session(sid, async call => {
@@ -148,6 +154,30 @@ export function cartFrom(data: Record<string, any>): LiveCart {
 export async function liveCart(sid: string): Promise<LiveCart> {
   return session(sid, async call => cartFrom(await call("get_cart", {})));
 }
+// A simulated order is local history only. This operation empties the real
+// basket; it never calls a checkout, payment or order-placement API.
+export async function clearLiveCart(sid: string, addressId: string): Promise<{ before: LiveCart; after: LiveCart }> {
+  return session(sid, call => clearCartWith(call, addressId));
+}
+export async function clearCartWith(call: Call, addressId: string): Promise<{ before: LiveCart; after: LiveCart }> {
+  const raw = await call("get_cart", {});
+  if (!Array.isArray(raw.items)) throw new Error("Swiggy didn't return readable basket items. Please read your basket again before completing the simulation.");
+  const before = cartFrom(raw);
+  if (!before.items.length) return { before, after: before };
+  if (!before.addressId || !sameAddress(before.addressId, addressId)) throw new CartAddressConflict(before);
+  // clear_cart has its own contract; it does NOT return an InstamartCart.
+  const result = await call("clear_cart", {});
+  if (result.verified === true) {
+    return { before, after: { items: [], total: "", addressId: before.addressId } };
+  }
+  if (result.verified === null && result.acknowledged === true) {
+    // Read once after acknowledgment; never repeat the mutation.
+    const after = await call("get_cart", {});
+    if (!Array.isArray(after.items)) throw new Error("Swiggy acknowledged clearing the basket but its contents couldn't be verified. Read your basket before trying again.");
+    return { before, after: cartFrom(after) };
+  }
+  throw new Error("Swiggy didn't verify clearing the basket. Read your basket before trying again.");
+}
 export function sameAddress(left: string, right: string): boolean {
   // get_addresses returns "<saved-address-id>__<opaque-suffix>", while
   // get_cart.selectedAddressDetails.id can return only the saved-address ID.
@@ -155,9 +185,14 @@ export function sameAddress(left: string, right: string): boolean {
   const identity = (id: string) => id.match(/^([a-zA-Z0-9]+)__[a-zA-Z0-9_-]+$/)?.[1] ?? id;
   return Boolean(left && right) && identity(left) === identity(right);
 }
-export function mergeCart(current: LiveCart, product: LiveProduct, quantity: number, addressId: string, replace = false) {
-  if (current.items.length && !current.addressId) throw new Error("Swiggy hasn't identified your current cart's address. Open Swiggy to check it before changing the cart.");
-  if (current.items.length && !sameAddress(current.addressId!, addressId)) throw new Error("Your Swiggy basket belongs to a different address. Say “change address” to select that address, or manage the existing basket in Swiggy.");
+export class CartAddressConflict extends Error {
+  constructor(public readonly cart: LiveCart) {
+    super("Your Swiggy basket belongs to a different address. Say “change address” to select that address, or manage the existing basket in Swiggy.");
+    this.name = "CartAddressConflict";
+  }
+}
+export function mergeCart(current: LiveCart, product: LiveProduct, quantity: number, addressId: string, replace = false, addressConfirmed = false) {
+  if (!addressConfirmed && current.items.length && (!current.addressId || !sameAddress(current.addressId, addressId))) throw new CartAddressConflict(current);
   const previous = current.items.find(i => i.id === product.id);
   const amount = replace ? quantity : (previous?.quantity || 0) + quantity;
   if (!Number.isInteger(amount) || amount < 0 || amount > (product.maxQuantity ?? 20)) throw new Error(`Please choose a whole number of packs, up to ${product.maxQuantity ?? 20}.`);
@@ -166,10 +201,10 @@ export function mergeCart(current: LiveCart, product: LiveProduct, quantity: num
   if (amount) items.push({ skuId: product.id, spinId: product.spinId, quantity: amount });
   return items;
 }
-export async function updateLiveCart(sid: string, product: LiveProduct, quantity: number, addressId: string, replace = false): Promise<LiveCart> {
+export async function updateLiveCart(sid: string, product: LiveProduct, quantity: number, addressId: string, replace = false, addressConfirmed = false): Promise<LiveCart> {
   return session(sid, async call => {
     const current = cartFrom(await call("get_cart", {}));
-    const items = mergeCart(current, product, quantity, addressId, replace);
+    const items = mergeCart(current, product, quantity, addressId, replace, addressConfirmed);
     const result = await call("update_cart", { selectedAddressId: addressId, items });
     const cart = cartFrom(result);
     if (result.reducedQuantityItems?.length || result.removedOutOfStockItems?.length) {

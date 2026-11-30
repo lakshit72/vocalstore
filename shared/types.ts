@@ -38,6 +38,10 @@ export type RemovalOutcome = {
 };
 export type LiveCart = { items: LiveLine[]; total: string; addressId?: string; warning?: string; removal?: RemovalOutcome[] };
 export type Address = { id: string; label: string; address: string };
+export type CompletedOrder = {
+  id: string; createdAt: string; store: "demo" | "swiggy"; simulated: true;
+  items: LiveLine[]; total: string; address: Address;
+};
 export type Experience = {
   store: "demo" | "swiggy";
   view: "catalog" | "cart" | "settings" | "orders" | "addresses";
@@ -45,9 +49,13 @@ export type Experience = {
   page: number;
   products: LiveProduct[];
   allProducts?: LiveProduct[];
-  searchFilters?: { inStockOnly: boolean; priceAscending: boolean };
+  searchFilters?: { inStockOnly: boolean; priceAscending: boolean; plainDairy?: "curd" | "yogurt" };
   demoQuery?: string;
   pendingSelection?: { productIds: string[]; quantity: number };
+  pendingAddressAdd?: { product: LiveProduct; quantity: number; replace: boolean };
+  pendingReorder?: { item: LiveLine; query: string };
+  orderHistory?: CompletedOrder[];
+  homeAfterOrder?: boolean;
   cart: LiveCart | null;
   addresses: Address[];
   address: Address | null;
@@ -64,4 +72,5 @@ export type TurnResult = {
   labels: Record<string, string>;
   warning?: string;
   swiggyConnected: boolean;
+  completion?: CompletedOrder;
 };

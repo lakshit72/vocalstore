@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ArrowUp, AudioLines, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Loader2, MapPin, Minus, Plus, Settings2, ShoppingBag, Square, Volume2, X } from "lucide-react";
-import type { Experience, LiveProduct, Product, State, TurnResult } from "../shared/types";
+import type { CompletedOrder, Experience, LiveProduct, Product, State, TurnResult } from "../shared/types";
 import { english } from "../shared/labels";
 import ProductArt from "./ProductArt";
+import OrderCelebration from "./OrderCelebration";
 import { restorePreferences, type Preferences } from "../shared/preferences";
 
 type Boot = {
@@ -37,6 +38,7 @@ export default function App() {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [speechReady, setSpeechReady] = useState(false);
   const [replyLanguage, setReplyLanguage] = useState("en");
+  const [completion, setCompletion] = useState<CompletedOrder | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const busyRef = useRef(false);
   const [composing, setComposing] = useState(false);
@@ -51,6 +53,10 @@ export default function App() {
   const lastSpeech = useRef("");
   const speechId = useRef(0);
   const retry = useRef<{ text: string; id: string } | null>(null);
+  const finishCelebration = useCallback(() => {
+    setCompletion(null);
+    input.current?.focus({ preventScroll: true });
+  }, []);
   const initializedLive = useRef(false);
   const labels = boot?.labels ?? english;
   const label = (key: string) => labels[key] ?? english[key] ?? key;
@@ -196,6 +202,7 @@ export default function App() {
     // Interruptions should never wait for the model.
     if (/^(stop|quiet|रुको|रुकें|चुप|நிறுத்து|ఆపు)$/.test(lower)) { stop(); setDraft(""); setAnnouncement(current.current.labels.stop); input.current?.focus(); return; }
     if (busyRef.current) return;
+    setCompletion(null);
     stop(); setDraft(""); setError(""); setFailedDraft(null);
     if (/^(repeat|repeat that|फिर से|फिर से सुनाओ)$/.test(lower)) { speak(lastSpeech.current || current.current.experience.lastReply, current.current.experience.lastReplyLanguage); input.current?.focus(); return; }
     const restoreFocus = !fromControl || document.activeElement === input.current || document.activeElement === document.body;
@@ -207,6 +214,7 @@ export default function App() {
       const result = await request<TurnResult>("/api/turn", { text, requestId: id, fromControl, language: selectedLanguage });
       setBoot(b => b ? { ...b, ...result } : b);
       setReplyLanguage(result.language);
+      if (result.completion) setCompletion(result.completion);
       retry.current = null;
       if (result.warning) setError(result.warning);
       if (result.effect === "slower") setPreferences(p => ({ ...p, slow: true }));
@@ -235,7 +243,9 @@ export default function App() {
   useEffect(() => {
     if (!boot || initializedLive.current) return;
     initializedLive.current = true;
-    if (boot.swiggyConnected && boot.experience.store === "swiggy" && !boot.experience.products.length) void send("browse daily essentials", true);
+    if (boot.swiggyConnected && boot.experience.store === "swiggy" && boot.experience.view === "catalog" &&
+      !boot.experience.homeAfterOrder && !boot.experience.pendingReorder &&
+      !boot.experience.pendingAddressAdd && !boot.experience.query && !boot.experience.products.length) void send("browse daily essentials", true);
   }, [boot, send]);
   useEffect(() => {
     if (!draft.trim() || draft === failedDraft || !preferences.autoSend || busy || composing || !boot) return;
@@ -252,7 +262,7 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [speak, stop]);
 
-  const demoList = boot?.state.options.length ? boot.state.options.map(id => boot.catalog.find(p => p.id === id)!).filter(Boolean) : boot?.catalog ?? [];
+  const demoList = experience?.homeAfterOrder ? [] : boot?.state.options.length ? boot.state.options.map(id => boot.catalog.find(p => p.id === id)!).filter(Boolean) : boot?.catalog ?? [];
   const productList: Array<Product | LiveProduct> = isLive ? experience?.products ?? [] : demoList;
   const visible = productList.slice((experience?.page ?? 0) * 3, ((experience?.page ?? 0) + 1) * 3);
   const pages = Math.max(1, Math.ceil(productList.length / 3));
@@ -263,7 +273,7 @@ export default function App() {
   const subtotal = demoItems.reduce((n, p) => n + p.price * p.quantity, 0);
   const delivery = subtotal && subtotal < 299 ? 20 : 0;
   const price = (n: number) => { try { return new Intl.NumberFormat(language, { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(n); } catch { return `₹${n}`; } };
-  const reply = experience?.lastReply;
+  const reply = view === "catalog" && experience?.homeAfterOrder ? undefined : experience?.lastReply;
   const status = busy ? label("thinking") : speaking ? label("speaking") : draft.trim() && preferences.autoSend ? label("typing") : label("ready");
   const changeLanguage = (code: string) => {
     setPreference("language", code);
@@ -314,8 +324,14 @@ export default function App() {
       {error && <div className="notice error" role="alert"><p>{error}</p><button aria-label={label("close")} onClick={() => setError("")}><X size={18} /></button></div>}
       {voiceMissing && <div className="notice" role="status"><p>{label("voiceMissing")}</p></div>}
       {!boot && !error && <div className="loading"><Loader2 className="spin" />{label("thinking")}</div>}
+      {experience?.pendingReorder && <section className="reorder-card" aria-label={language === "hi" ? "पिछली पसंद" : "Your previous choice"}>
+        <p className="source-caption">{language === "hi" ? "आपके पिछले डेमो ऑर्डर से" : "From your last simulated order"}</p>
+        <h2>{experience.pendingReorder.item.name}</h2>
+        <p>{experience.pendingReorder.item.pack} · {experience.pendingReorder.item.quantity} {language === "hi" ? "पैक" : "packs"}</p>
+        <div className="reorder-actions"><button className="primary-button" disabled={busy} onClick={() => void send("yes", true)}>{language === "hi" ? "हाँ, यही जोड़ें" : "Yes, add it"}</button><button className="text-button" disabled={busy} onClick={() => void send("no", true)}>{language === "hi" ? "दूसरे विकल्प दिखाएं" : "Show other options"}</button></div>
+      </section>}
 
-      {view === "catalog" && <section className="catalog" aria-label={label("catalog")}>
+      {view === "catalog" && !experience?.pendingReorder && <section className="catalog" aria-label={label("catalog")}>
         <div className="section-top"><h2>{label("catalog")}</h2><span>{isLive ? label(boot?.swiggyConnected ? "connected" : "disconnected") : label("sample")}</span></div>
         {isLive && experience?.query && <p className="source-caption">{label("searchContext")}: {experience.query}{experience.searchFilters?.inStockOnly ? ` · ${label("inStockOnly")}` : ""}{experience.searchFilters?.priceAscending ? ` · ${label("priceAscending")}` : ""}</p>}
         {isLive && !boot?.swiggyConnected ? <div className="connect-card"><span className="instamart-icon"><ShoppingBag size={27} /></span><h3>{label("connect")}</h3><p>{label("disconnected")}</p><button className="primary-button" disabled={busy} onClick={() => void send("connect swiggy", true)}>{label("connect")}<ExternalLink size={16} /></button></div> :
@@ -329,7 +345,7 @@ export default function App() {
               <div className="product-information">{"brand" in p && <p className="brand-name">{p.brand}</p>}<h3>{p.name}</h3><p className="pack">{p.pack}</p><div className="product-bottom"><strong>{price(p.price)}</strong><button disabled={busy || ("available" in p && !p.available)} aria-label={`${label("add")}: ${p.name}, ${p.pack}, ${price(p.price)}`} onClick={() => void send(`option ${index + 1}`, true)}><Plus size={16} />{label("add")}</button></div>{"available" in p && !p.available && <p className="out-of-stock">{label("unavailable")}</p>}</div>
             </article>)}</div>
             <nav className="pagination" aria-label={label("catalog")}><button disabled={busy || !experience?.page} onClick={() => void send("previous", true)}><ChevronLeft size={17} />{label("previous")}</button><span>{(experience?.page ?? 0) + 1} / {pages}</span><button disabled={busy || (experience?.page ?? 0) >= pages - 1} onClick={() => void send("next", true)}>{label("next")}<ChevronRight size={17} /></button></nav>
-          </> : <div className="empty"><ShoppingBag size={28} /><p>{label(isLive && experience?.searchFilters?.inStockOnly ? "noStockMatches" : "noResults")}</p></div>}
+          </> : <div className="empty"><ShoppingBag size={28} /><p>{experience?.homeAfterOrder ? (language === "hi" ? "जब तैयार हों, बताएं क्या चाहिए।" : "A fresh start. Tell me what you need whenever you're ready.") : label(isLive && experience?.searchFilters?.inStockOnly ? "noStockMatches" : "noResults")}</p>{experience?.homeAfterOrder && <button className="text-button" onClick={() => void send("my orders", true)} disabled={busy}>{label("orders")}</button>}</div>}
       </section>}
 
       {view === "cart" && <section className="detail-view" aria-label={label("cart")}>
@@ -341,11 +357,12 @@ export default function App() {
           <div className="bill-total"><span>{label("total")}</span><strong>{isLive ? experience?.cart?.total || "—" : price(subtotal + delivery)}</strong></div>
           {experience?.cart?.warning && isLive && <p className="notice">{experience.cart.warning}</p>}
           {!isLive && <button className="primary-button wide" disabled={busy} onClick={() => void send(boot?.state.pending ? "yes confirm" : "checkout", true)}>{label(boot?.state.pending ? "confirm" : "review")}<ArrowRight size={17} /></button>}
+          {isLive && <button className="primary-button wide" disabled={busy} onClick={() => void send("complete my order", true)}>{language === "hi" ? "डेमो ऑर्डर पूरा करें" : "Complete simulated order"}<ArrowRight size={17} /></button>}
         </>}
-        <p className="fine-print">{isLive ? label("noCheckout") : label(boot?.state.pending ? "pending" : "sample")}</p>
+        <p className="fine-print">{isLive ? (language === "hi" ? "डेमो पूरा करने पर असली Swiggy टोकरी खाली होगी। कोई असली ऑर्डर या भुगतान नहीं होगा।" : "Completing the simulation empties your real Swiggy basket. No real order or payment is placed.") : label(boot?.state.pending ? "pending" : "sample")}</p>
       </section>}
 
-      {view === "addresses" && <section className="detail-view"><p className="fine-print">{label("addressHint")}</p>{experience?.addresses.map((address, i) => <button className="address-choice" key={address.id} disabled={busy} onClick={() => void send(String(i + 1), true)}><span className="line-number">{i + 1}</span><span><strong>{address.label}</strong><small>{address.address}</small></span><ChevronRight size={17} /></button>)}</section>}
+      {view === "addresses" && <section className="detail-view"><button className="back" onClick={() => void send("cancel", true)} disabled={busy}><ArrowLeft size={17} />{label("back")}</button><p className="fine-print">{label("addressHint")}</p>{experience?.addresses.map((address, i) => <button className="address-choice" key={address.id} disabled={busy} onClick={() => void send(String(i + 1), true)}><span className="line-number">{i + 1}</span><span><strong>{address.label}</strong><small>{address.address}</small></span><ChevronRight size={17} /></button>)}</section>}
 
       {view === "settings" && <section className="detail-view settings" aria-label={label("settings")}>
         <button className="back" onClick={() => void send("go back", true)} disabled={busy}><ArrowLeft size={17} />{label("back")}</button>
@@ -360,7 +377,7 @@ export default function App() {
         <p className="technical-info">{boot?.provider} · {boot?.configured ? "configured" : "key or model not set"} · {voices.filter(v => v.lang.split("-")[0] === language.split("-")[0]).length} system voices ({language})</p>
       </section>}
 
-      {view === "orders" && <section className="detail-view"><button className="back" onClick={() => void send("go back", true)}><ArrowLeft size={17} />{label("back")}</button>{boot?.state.orders.map(order => <div className="order" key={order.id}><Check size={20} /><span><strong>{order.id}</strong><small>{label("demo")} · {order.status}</small></span><strong>{price(order.total)}</strong></div>)}</section>}
+      {view === "orders" && <section className="detail-view"><button className="back" onClick={() => void send("go back", true)}><ArrowLeft size={17} />{label("back")}</button>{experience?.orderHistory?.map(order => <article className="saved-order" key={order.id}><div className="order"><Check size={20} /><span><strong>{order.id}</strong><small>{order.store} · {language === "hi" ? "सिमुलेशन" : "simulated"} · {new Date(order.createdAt).toLocaleDateString()}</small></span><strong>{order.total}</strong></div><p>{order.items.map(p => `${p.quantity} × ${p.name}, ${p.pack}`).join(" · ")}</p><p className="fine-print">{order.address.label} · {order.address.address}</p></article>)}{boot?.state.orders.filter(order => !experience?.orderHistory?.some(o => o.id === order.id)).map(order => <div className="order" key={order.id}><Check size={20} /><span><strong>{order.id}</strong><small>{label("demo")} · {order.status}</small></span><strong>{price(order.total)}</strong></div>)}</section>}
     </main>
 
     <div className="input-dock">
@@ -372,5 +389,6 @@ export default function App() {
       </form>
       <p id="input-help"><span className="wispr-wordmark"><AudioLines size={11} />Wispr Flow</span><span>·</span>{label(preferences.autoSend ? "autoSend" : "send")}</p>
     </div>
+    {completion && <OrderCelebration order={completion} language={language} onDone={finishCelebration} />}
   </div>;
 }

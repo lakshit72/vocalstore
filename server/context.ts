@@ -19,13 +19,40 @@ export function refinement(text: string): Refinement | null {
   return null;
 }
 export function filterProducts(products: LiveProduct[], e: Experience) {
-  const result = products.filter(p => !e.searchFilters?.inStockOnly || p.available);
+  const result = products.filter(p => (!e.searchFilters?.inStockOnly || p.available) &&
+    (!e.searchFilters?.plainDairy || matchesPlainDairy(p.name, e.searchFilters.plainDairy)));
   return e.searchFilters?.priceAscending ? result.sort((a, b) => a.price - b.price) : result;
+}
+export function matchesPlainDairy(name: string, kind: "curd" | "yogurt") {
+  const n = name.toLowerCase();
+  if (/\b(?:strawberry|raspberry|blueberry|berries|berry|mango|fruit|vanilla|chocolate|honey|mishti|sweetened|flavou?red)\b/.test(n) &&
+    !/\b(?:unflavou?red|unsweetened)\b/.test(n)) return false;
+  if (/\b(?:strawberry|raspberry|blueberry|berries|mango|fruit|vanilla|chocolate|honey|mishti)\b/.test(n)) return false;
+  if (/\b(?:curd|dahi)\b/.test(n)) return !/\b(?:dip|raita|kadhi|lassi|buttermilk|snack)\b/.test(n);
+  return kind === "yogurt" && /\byog[hu]?urt\b/.test(n) && /\b(?:plain|natural|unflavou?red|unsweetened)\b/.test(n);
+}
+// Preserve the local product meaning: ordinary दही is curd, not fruit yogurt.
+// Only recognize search requests here; never reinterpret a cart mutation.
+export function dairySearch(text: string, currentQuery = ""): string | null {
+  const t = text.toLowerCase();
+  if (/\b(?:add|put|remove|delete|cart|basket)\b|जोड़|डाल|हटा|निकाल/.test(t)) return null;
+  // Leave branded, sized and specialty requests to structured normalization
+  // instead of silently dropping their details.
+  const allowed = new Set("can could i you get have some please show me want need is there also any the a this these not don't do without with no flavor flavour plain plane unflavored unflavoured normal regular yogurt yoghurt curd dahi for search".split(" "));
+  if (/\d/.test(t) || (t.match(/[a-z']+/g) ?? []).some(w => !allowed.has(w))) return null;
+  const dairy = /दही|\b(?:dahi|curd|yog[hu]?urt)\b/.test(t);
+  const plain = /\b(?:plain|unflavou?red|without (?:any )?flavou?r|no flavou?r)\b|बिना.*(?:flavou?r|स्वाद)|सादा/.test(t);
+  if (/\b(?:don't|do not|not|no)\s+(?:want\s+)?(?:plain|unflavou?red|curd|yog[hu]?urt)\b|सादा.*नहीं/.test(t)) return null;
+  if (!dairy && !(plain && /दही|\b(?:curd|dahi|yog[hu]?urt)\b/i.test(currentQuery))) return null;
+  if (/\b(?:strawberry|raspberry|blueberry|mango|fruit|vanilla|mishti)\b|मीठा/.test(t)) return null;
+  const curd = /दही|\b(?:dahi|curd)\b/.test(dairy ? t : currentQuery);
+  if (!plain && !curd) return null;
+  return curd ? "plain curd" : "plain yogurt";
 }
 export function searchTerms(text: string) {
   return text.toLowerCase().replace(/[?!.,]/g, "").trim()
     .replace(/^please\s+/, "")
-    .replace(/^(?:do you have|can you (?:show|find)(?: me)?|i (?:want|need)|search(?: for)?|find|show(?: me)?|browse|order|add|get(?: me)?)\s+/, "")
+    .replace(/^(?:do you have|can i (?:get|have)|can you (?:show|find|give)(?: me)?|i (?:want|need)|search(?: for)?|find|show(?: me)?|browse|order|add|get(?: me)?)\s+/, "")
     .replace(/^(?:the|some)\s+/, "")
     .replace(/\s+(?:please|to (?:my |the )?(?:cart|basket))$/, "").trim();
 }

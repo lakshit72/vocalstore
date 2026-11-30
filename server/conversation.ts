@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
-import type { Experience, TurnResult, LiveProduct } from "../shared/types.js";
+import type { CompletedOrder, Experience, TurnResult, LiveProduct } from "../shared/types.js";
 import { english } from "../shared/labels.js";
 import { catalog, search } from "./catalog.js";
-import { apply, localCommand, parse } from "./engine.js";
+import { add, apply, localCommand, parse } from "./engine.js";
 import { interpret, llmConfig } from "./llm.js";
 import { labelsFor, normalize, resolveLiveSelection, resolveRemovals, translateReply, type SelectionResolution } from "./language.js";
 import type { RecordData } from "./store.js";
 import * as swiggy from "./swiggy.js";
 import { filterProducts, liveQuantity, productMatches, recoverSearch, refinement, searchTerms, unresolvedReference } from "./context.js";
 import { removalRequest, negatedRemoval, removalOutcomes, removalSummary } from "./removal.js";
+import { hindiAddresses, hindiBasket, hindiCatalog } from "./presentation.js";
+import { addressChoice, addressNavigation, addressInput } from "./addresses.js";
+import { completeOrderRequest, recentItem, repeatCategory, reorderNo, reorderPrompt, reorderYes, saveCompletedOrder } from "./shopping-memory.js";
 
-type Commerce = Pick<typeof swiggy, "connected" | "addresses" | "liveSearch" | "liveCart" | "updateLiveCart"> & Partial<Pick<typeof swiggy, "removeLiveItems">>;
+type Commerce = Pick<typeof swiggy, "connected" | "addresses" | "liveSearch" | "liveCart" | "updateLiveCart"> & Partial<Pick<typeof swiggy, "removeLiveItems" | "clearLiveCart">>;
 
 export const PAGE_SIZE = 3;
 export const initialExperience = (): Experience => ({
@@ -18,6 +21,7 @@ export const initialExperience = (): Experience => ({
   addresses: [], address: null, query: "", lastReply: "", lastReplyLanguage: "en",
 });
 export function demoProducts(record: RecordData) {
+  if (record.experience?.homeAfterOrder) return [];
   return record.state.options.length ? record.state.options.map(id => catalog.find(p => p.id === id)!).filter(Boolean) : catalog;
 }
 const optionNumber = (text: string) => {
@@ -41,9 +45,42 @@ async function ensureAddress(sid: string, e: Experience, commerce: Commerce): Pr
   return addressList(e);
 }
 function addressList(e: Experience) {
-  return `Which delivery address should I use? ${e.addresses.map((a, i) => `${i + 1}: ${a.label}, ${a.address}.`).join(" ")} Say the address name or number.`;
+  const pending = e.pendingAddressAdd;
+  return `${pending ? `I'll continue with ${pending.quantity} × ${pending.product.name}, ${pending.product.pack}, after you choose. Your choice will also set the delivery address for the existing basket; availability and prices may change. Say “cancel” to stop. ` : ""}Which delivery address should I use? ${e.addresses.map((a, i) => `${i + 1}: ${a.label}, ${a.address}.`).join(" ")} Say the address name or number.`;
+}
+async function selectAddress(sid: string, e: Experience, record: RecordData, text: string, commerce: Commerce) {
+  const selected = addressChoice(text, e.addresses);
+  if (!selected) return addressList(e);
+  e.address = selected;
+  // Products from another location must not remain selectable after changing it.
+  e.products = []; e.allProducts = []; e.page = 0;
+  const pending = e.pendingAddressAdd;
+  if (!pending) return searchLive(sid, e, record, e.query || "daily essentials", commerce, true);
+  // Refresh at the chosen address; never silently substitute a different SKU.
+  let products: LiveProduct[];
+  try {
+    products = await commerce.liveSearch(sid, pending.product.name, e.address.id);
+  } catch {
+    e.view = "addresses";
+    return `I couldn't check availability for ${e.address.label}. Nothing was added. Please choose the address again to retry. ${addressList(e)}`;
+  }
+  e.allProducts = products; e.products = filterProducts(products, e); e.page = 0;
+  const product = products.find(p => p.id === pending.product.id);
+  if (!product?.available) {
+    e.pendingAddressAdd = undefined; e.pendingSelection = undefined; e.view = "catalog";
+    return `${pending.product.name}, ${pending.product.pack}, isn't available in the returned results for ${e.address.label}. Nothing was added. ${listing(record, e)}`;
+  }
+  // Consume before the write: a timeout must not leave an automatic retry armed.
+  e.pendingAddressAdd = undefined;
+  e.view = "cart";
+  e.cart = await commerce.updateLiveCart(sid, product, pending.quantity, e.address.id, pending.replace, true);
+  e.pendingSelection = undefined;
+  return `Swiggy returned your updated basket for ${e.address.label}, after the request for ${product.name}, ${product.pack}. ${liveSummary(e)}`;
 }
 async function searchLive(sid: string, e: Experience, record: RecordData, query: string, commerce: Commerce, preserveFilters = false) {
+  // Starting a new browsing task cannot leave an earlier addition armed.
+  e.pendingAddressAdd = undefined;
+  e.pendingReorder = undefined; e.homeAfterOrder = false;
   const nextQuery = searchTerms(query) || "daily essentials";
   const clarification = await ensureAddress(sid, e, commerce);
   if (clarification) {
@@ -56,6 +93,10 @@ async function searchLive(sid: string, e: Experience, record: RecordData, query:
   e.query = nextQuery;
   e.pendingSelection = undefined;
   if (!preserveFilters) e.searchFilters = undefined;
+  if (/\bplain (?:curd|yogurt)\b/.test(nextQuery)) {
+    e.searchFilters = { inStockOnly: false, priceAscending: false, ...e.searchFilters,
+      plainDairy: /\bcurd\b/.test(nextQuery) ? "curd" : "yogurt" };
+  }
   e.allProducts = products;
   e.products = filterProducts(products, e);
   e.page = 0; e.view = "catalog";
@@ -73,12 +114,25 @@ export async function turn(sid: string, record: RecordData, text: string, fromCo
   let warning: string | undefined;
   let responseLanguage = e.language;
   let localizedReply = false;
+  let completion: CompletedOrder | undefined;
+  const previousDemoOrder = record.state.orders[0]?.id;
   try {
-    const normalized = await normalize(text, preferredLanguage || e.language, fromControl, JSON.stringify({
+    const completeRequested = completeOrderRequest(text) && !(e.store === "demo" && /^(?:checkout|check out)$/i.test(text.trim()));
+    const directAddress = e.store === "swiggy" && e.view === "addresses" ? addressChoice(text, e.addresses) : undefined;
+    const directCategory = repeatCategory(text);
+    const directMemory = (e.pendingReorder && (reorderYes(text) || reorderNo(text))) ||
+      (directCategory && recentItem(e, directCategory));
+    const normalized = completeRequested || directMemory
+      ? { english: text, language: /[\u0900-\u097f]/.test(text) ? "hi" : preferredLanguage || e.language }
+      : e.store === "swiggy" && e.view === "addresses"
+      ? { english: addressInput(text), language: /[\u0900-\u097f]/.test(text) ? "hi" : preferredLanguage || e.language }
+      : await normalize(text, preferredLanguage || e.language, fromControl, JSON.stringify({
       view: e.view, store: e.store,
       searchQuery: e.store === "swiggy" ? e.query : e.demoQuery,
       filters: e.searchFilters, page: e.page + 1,
-      pendingSelection: e.pendingSelection,
+       pendingSelection: e.pendingSelection,
+       pendingReorder: e.pendingReorder,
+       addresses: e.view === "addresses" ? e.addresses.map((a, i) => ({ option: i + 1, label: a.label })) : undefined,
       displayedProducts: (e.store === "swiggy" ? e.products : demoProducts(record)).slice(e.page * PAGE_SIZE, (e.page + 1) * PAGE_SIZE).map((p, i) => ({
         option: i + 1, name: p.name, pack: p.pack, price: p.price, available: "available" in p ? p.available : p.stock > 0,
       })),
@@ -90,8 +144,89 @@ export async function turn(sid: string, record: RecordData, text: string, fromCo
     const rawAdd = /\b(?:add|put|choose|select)\b|डाल|जोड़|daal|jod/i.test(text);
     const isConnected = await commerce.connected(sid);
     const followUp = refinement(t);
+    const category = repeatCategory(text) ?? repeatCategory(t);
+    const previousItem = category ? recentItem(e, category) : undefined;
 
-    if (e.store === "swiggy" && (removalRequest(text) || removalRequest(t))) {
+    if (completeRequested) {
+      e.pendingReorder = undefined;
+      e.pendingAddressAdd = undefined; e.pendingSelection = undefined;
+      if (e.store === "demo") {
+        if (!record.state.cart.length) reply = "Your basket is empty. What would you like to add?";
+        else { apply(record.state, { action: "checkout" }); reply = apply(record.state, { action: "confirm" }); }
+      } else if (!isConnected) reply = "Connect Swiggy to complete this simulation and empty your basket.";
+      else {
+        e.cart = await commerce.liveCart(sid); e.view = "cart";
+        if (!e.cart.items.length) reply = "Your Swiggy basket is empty. What would you like to add?";
+        else {
+          // Reuse the selected address only when the freshly-read basket agrees;
+          // avoid another MCP session just to rediscover the same saved address.
+          const address = e.address && swiggy.sameAddress(e.address.id, e.cart.addressId ?? "")
+            ? e.address
+            : (await commerce.addresses(sid)).find(a => swiggy.sameAddress(a.id, e.cart!.addressId ?? ""));
+          if (!address) reply = "I couldn't identify your basket's saved delivery address. Say “change address” to select it, then ask to complete your order again.";
+          else {
+            if (!commerce.clearLiveCart) throw new Error("Simulated completion is unavailable. Your basket hasn't been cleared.");
+            const result = await commerce.clearLiveCart(sid, address.id);
+            e.cart = result.after; e.address = address;
+            if (result.after.items.length) {
+              reply = `Swiggy still returned items after the clear request. I haven't marked the simulation complete. ${liveSummary(e)}`;
+              warning = reply;
+            } else if (!result.before.items.length) reply = "Your basket was already empty. No new simulated order was saved.";
+            else {
+              completion = { id: `VS-${randomUUID().slice(0, 8).toUpperCase()}`, createdAt: new Date().toISOString(),
+                store: "swiggy", simulated: true, address: structuredClone(address),
+                items: structuredClone(result.before.items), total: result.before.total };
+              saveCompletedOrder(e, completion);
+            }
+          }
+        }
+      }
+    } else if (/^(?:my orders|show (?:my )?orders|order history|show order history)$/.test(t)) {
+      e.view = "orders";
+      reply = e.orderHistory?.length ? `Your simulated order history: ${e.orderHistory.map(o => `${o.id}: ${o.items.map(p => `${p.quantity} × ${p.name}, ${p.pack}`).join("; ")}. ${o.total}.`).join(" ")}` : "You haven't completed a simulated order yet.";
+    } else if (e.pendingReorder && (reorderYes(text) || reorderYes(t))) {
+      const pending = e.pendingReorder;
+      e.pendingReorder = undefined;
+      if (e.store === "demo") {
+        reply = add(record.state, pending.item.id, pending.item.quantity);
+        e.view = "cart"; e.homeAfterOrder = false;
+      } else if (!isConnected) reply = "Reconnect Swiggy, then ask for the item again.";
+      else {
+        e.pendingAddressAdd = { product: pending.item, quantity: pending.item.quantity, replace: false };
+        const clarification = await ensureAddress(sid, e, commerce);
+        if (clarification) reply = clarification;
+        else {
+          const products = await commerce.liveSearch(sid, pending.item.name, e.address!.id);
+          const product = products.find(p => p.id === pending.item.id);
+          e.products = products; e.allProducts = products; e.page = 0; e.query = pending.query; e.homeAfterOrder = false;
+          if (!product?.available) {
+            e.pendingAddressAdd = undefined; e.view = "catalog";
+            reply = `Your previous ${pending.item.name}, ${pending.item.pack}, isn't available in these results. Nothing was added. ${listing(record, e)}`;
+          } else {
+            e.cart = await commerce.updateLiveCart(sid, product, pending.item.quantity, e.address!.id);
+            e.pendingAddressAdd = undefined; e.view = "cart";
+            reply = `Swiggy returned your updated basket for ${product.name}, ${product.pack}. ${liveSummary(e)}`;
+          }
+        }
+      }
+    } else if (e.pendingReorder && (reorderNo(text) || reorderNo(t) || !addressNavigation(t))) {
+      const query = reorderNo(text) || reorderNo(t) ? e.pendingReorder.query : searchTerms(t.replace(/^no\s+/, ""));
+      e.pendingReorder = undefined; e.homeAfterOrder = false;
+      if (e.store === "swiggy") reply = isConnected ? await searchLive(sid, e, record, query, commerce) : "Connect Swiggy to search for alternatives.";
+      else { reply = apply(record.state, { action: "search", query }); e.view = "catalog"; }
+    } else if (previousItem && !e.pendingReorder && !e.pendingAddressAdd && e.view !== "addresses") {
+      e.pendingReorder = { item: previousItem, query: category! };
+      e.view = "catalog"; e.products = []; e.allProducts = [];
+      e.searchFilters = undefined; e.query = category!; e.homeAfterOrder = false;
+      reply = reorderPrompt(previousItem, e.language.split("-")[0] === "hi");
+      localizedReply = ["en", "hi"].includes(e.language.split("-")[0]);
+    } else if ((e.pendingAddressAdd || e.view === "addresses") && /^(cancel|cancel that|never mind|nevermind)$/.test(t)) {
+      e.pendingAddressAdd = undefined; e.view = "catalog";
+      reply = "Cancelled. Nothing was added.";
+    } else if (e.store === "swiggy" && e.view === "addresses" && (directAddress || !addressNavigation(t))) {
+      reply = isConnected ? await selectAddress(sid, e, record, directAddress ? text : t, commerce) : "Reconnect Swiggy, then choose your delivery address to continue.";
+    } else if (e.store === "swiggy" && (removalRequest(text) || removalRequest(t))) {
+      e.pendingAddressAdd = undefined;
       // Operation is determined from the original utterance before any product
       // selection path. A translated "add" can never override original "remove".
       if (!isConnected) reply = "Connect Swiggy to read and change your basket.";
@@ -148,16 +283,22 @@ export async function turn(sid: string, record: RecordData, text: string, fromCo
     } else if (/^(?:help|what can i say)$/.test(t)) {
       reply = "Use your Wispr shortcut to speak. Say what you need, choose “the first one”, ask for “next” or “previous”, and say “show my basket” or “go back”. Say “connect Swiggy” for live products. You can also say “repeat”, “stop”, or ask me to speak your language.";
     } else if (/^(?:connect (?:swiggy|instamart))$/.test(t)) {
+      e.pendingReorder = undefined;
       e.store = "swiggy"; e.view = "catalog";
       if (!isConnected) { reply = "Opening Swiggy sign-in. Complete the phone and OTP step, then I'll show your live products."; effect = "connect"; }
       else reply = await searchLive(sid, e, record, e.query || "daily essentials", commerce, true);
     } else if (/^(?:(?:switch to|use|open) )?(swiggy|instamart)$/.test(t)) {
+      e.pendingReorder = undefined;
       e.store = "swiggy"; e.view = "catalog"; e.page = 0;
       reply = isConnected ? (e.products.length || e.allProducts?.length ? listing(record, e) : await searchLive(sid, e, record, e.query || "daily essentials", commerce, true)) : "Instamart is selected. Say “connect Swiggy” to sign in and see live products. Demo products are not shown here.";
     } else if (/^(?:(?:switch to|use|open) )?demo(?: store)?$/.test(t)) {
+      e.pendingReorder = undefined;
+      e.pendingAddressAdd = undefined;
       e.store = "demo"; e.view = "catalog"; e.page = 0;
       reply = `Demo Store selected. These are sample products. ${listing(record, e)}`;
     } else if (/^(?:go back|back|home|show products|show catalog|browse|start search|start shopping|close|close basket|close settings)$/.test(t)) {
+      e.pendingReorder = undefined;
+      e.pendingAddressAdd = undefined;
       e.view = "catalog";
       reply = e.store === "swiggy" && !isConnected ? "Say “connect Swiggy” to browse live products." : listing(record, e);
     } else if (followUp && e.store === "swiggy" && e.view !== "addresses") {
@@ -171,7 +312,7 @@ export async function turn(sid: string, record: RecordData, text: string, fromCo
         e.allProducts ??= [...e.products];
         if (followUp === "stock") e.searchFilters.inStockOnly = true;
         if (followUp === "cheaper") e.searchFilters.priceAscending = true;
-        if (followUp === "all") e.searchFilters = { inStockOnly: false, priceAscending: false };
+        if (followUp === "all") e.searchFilters = { ...e.searchFilters, inStockOnly: false, priceAscending: false };
         e.products = filterProducts(e.allProducts, e);
         e.page = 0; e.view = "catalog";
         if (followUp === "refresh" || followUp === "alternatives" || (followUp === "stock" && !e.products.length)) {
@@ -193,13 +334,11 @@ export async function turn(sid: string, record: RecordData, text: string, fromCo
         e.view = "cart"; reply = "You can browse and update your real Instamart basket here. Checkout and payment aren't enabled. Open Swiggy when you're ready to order.";
       } else if (/^(change address|show addresses|choose address)$/.test(t)) {
         e.addresses = await commerce.addresses(sid); e.view = "addresses"; reply = addressList(e);
-      } else if (e.view === "addresses") {
-        const index = optionNumber(t) ?? (/^\d+$/.test(t) ? Number(t) : undefined);
-        const matching = index ? e.addresses[index - 1] : e.addresses.find(a => t.includes(a.label.toLowerCase()));
-        if (!matching) reply = addressList(e);
-        else { e.address = matching; reply = await searchLive(sid, e, record, e.query || "daily essentials", commerce, true); }
       } else if (/^(?:(?:show|read|open|view) (?:me |my |the |entire )?)?(?:cart|basket)$/.test(t) || /^(total|how much)$/.test(t)) {
         e.cart = await commerce.liveCart(sid); e.view = "cart"; reply = liveSummary(e, t.includes("entire"));
+      } else if (/^(?:search for|find|browse)\s+/.test(t)) {
+        e.pendingAddressAdd = undefined;
+        reply = await searchLive(sid, e, record, searchTerms(t), commerce);
       } else {
         const index = optionNumber(t);
         const products = e.view === "cart" ? e.cart?.items ?? [] : e.products.slice(e.page * PAGE_SIZE, (e.page + 1) * PAGE_SIZE);
@@ -248,10 +387,12 @@ export async function turn(sid: string, record: RecordData, text: string, fromCo
           const remove = /^remove|^delete/.test(t);
           const replace = remove || /^(change|update|make)/.test(t);
           const qty = remove ? 0 : resolution?.quantity ?? (index ? e.pendingSelection?.quantity ?? 1 : liveQuantity(t, replace));
+          e.pendingAddressAdd = { product, quantity: qty, replace };
           const clarification = await ensureAddress(sid, e, commerce);
           if (clarification) reply = clarification;
           else {
             e.cart = await commerce.updateLiveCart(sid, product, qty, e.address!.id, replace);
+            e.pendingAddressAdd = undefined;
             e.pendingSelection = undefined;
             e.view = "cart";
             reply = `Swiggy returned your updated basket for ${product.name}, ${product.pack}. ${liveSummary(e)}`;
@@ -285,6 +426,7 @@ export async function turn(sid: string, record: RecordData, text: string, fromCo
           }
         }
       } else {
+        e.homeAfterOrder = false;
         reply = localCommand(record.state, normalized.english) || "";
         if (!reply) {
           const intent = parse(normalized.english, record.state);
@@ -316,26 +458,75 @@ export async function turn(sid: string, record: RecordData, text: string, fromCo
         }
       }
     }
+    const newDemoOrder = record.state.orders[0];
+    if (e.store === "demo" && newDemoOrder && newDemoOrder.id !== previousDemoOrder) {
+      completion = {
+        id: newDemoOrder.id, createdAt: newDemoOrder.createdAt, store: "demo", simulated: true,
+        address: { id: "demo-home", label: "Demo Home", address: "12 Green Park, New Delhi (demo address)" },
+        total: `₹${newDemoOrder.total}`,
+        items: newDemoOrder.items.map(l => { const p = catalog.find(p => p.id === l.productId)!;
+          return { id: p.id, spinId: p.id, name: `${p.brand} ${p.name}`, pack: p.pack, price: p.price, available: p.stock > 0, quantity: l.quantity }; }),
+      };
+      saveCompletedOrder(e, completion);
+    }
+    if (completion) {
+      const hindi = e.language.split("-")[0] === "hi";
+      reply = hindi
+        ? `डेमो ऑर्डर पूरा हुआ। पता: ${completion.address.label}, ${completion.address.address}। सामान आपकी हिस्ट्री में सेव है और टोकरी खाली है। कोई असली ऑर्डर, भुगतान या डिलीवरी नहीं हुई है।`
+        : `Simulated order complete. Address: ${completion.address.label}, ${completion.address.address}. Your items are saved in history and the basket is empty. No real order, payment or delivery was placed.`;
+      localizedReply = ["en", "hi"].includes(e.language.split("-")[0]);
+    }
   } catch (error) {
     reply = (error as Error).message || "I couldn't complete that request. Please try again.";
+    if (error instanceof swiggy.CartAddressConflict) {
+      // Keep the fresh provider basket, rather than the stale cached address.
+      e.cart = error.cart;
+      e.pendingSelection = undefined;
+      try {
+        e.addresses = await commerce.addresses(sid);
+        e.view = "addresses";
+        const basketAddress = e.addresses.find(a => swiggy.sameAddress(a.id, error.cart.addressId ?? ""));
+        reply = `You're browsing for “${e.address?.label ?? "your selected address"}”, but ${basketAddress ? `your existing Swiggy basket is for “${basketAddress.label}”` : "I couldn't confirm the basket's delivery address"}. Nothing was added yet. ${addressList(e)}`;
+      } catch {
+        e.view = "addresses";
+        reply = "I couldn't load your delivery addresses. Nothing was added. I've kept your item; say “change address” to load the choices again.";
+      }
+    } else {
+      e.pendingAddressAdd = undefined;
+    }
     warning = reply;
   }
   let labels = english;
   responseLanguage = e.language;
+  if (e.store === "swiggy" && e.language.split("-")[0] === "hi" && !localizedReply) {
+    // Render known operational responses locally. Keep errors/clarifications
+    // separate so a successful listing cannot conceal a failed operation.
+    if (e.view === "addresses" && e.addresses.length && reply.includes("Which delivery address should I use?")) {
+      reply = hindiAddresses(e); localizedReply = true;
+      warning = undefined;
+    } else if (!warning && e.view === "cart" && reply.includes(liveSummary(e))) {
+      reply = hindiBasket(e); localizedReply = true;
+    } else if (!warning && e.view === "catalog" &&
+      (reply.startsWith("Here are some options for your ") || reply === listing(record, e))) {
+      reply = hindiCatalog(e); localizedReply = true;
+    }
+  }
   try {
     labels = await labelsFor(e.language);
-    if (effect !== "stop" && !localizedReply) reply = await translateReply(reply, e.language);
   } catch {
-    if (e.language.split("-")[0] === "hi") {
-      reply = "माफ़ कीजिए, अभी जवाब का सही अनुवाद नहीं हो पाया। आपकी पिछली कार्रवाई दोबारा नहीं करूँगा। टोकरी देखने के लिए कहें “मेरी टोकरी दिखाओ”।";
-      warning = reply;
-    } else {
-      responseLanguage = "en";
-      warning = "Translation is temporarily unavailable. This reply is in English; your shopping progress is saved.";
-    }
+    // UI labels must not prevent the shopping result from being delivered.
+    labels = english;
+  }
+  try {
+    if (effect !== "stop" && !localizedReply) reply = await translateReply(reply, e.language);
+  } catch (error) {
+    // Keep the original factual reply (including address choices and partial
+    // success). Never replace it with an apology or repeat the commerce action.
+    responseLanguage = "en";
+    warning = [...new Set([warning, `Translation is unavailable. ${(error as Error).message} This reply is in English; your shopping progress is saved.`].filter(Boolean))].join(" ");
   }
   e.lastReply = reply; e.lastReplyLanguage = responseLanguage;
   record.state.messages.push({ id: randomUUID(), role: "user", text }, { id: randomUUID(), role: "assistant", text: reply });
   record.state.messages = record.state.messages.slice(-60);
-  return { state: record.state, experience: e, reply, language: responseLanguage, effect, labels, warning, swiggyConnected: await commerce.connected(sid) };
+  return { state: record.state, experience: e, reply, language: responseLanguage, effect, labels, warning, completion, swiggyConnected: await commerce.connected(sid) };
 }

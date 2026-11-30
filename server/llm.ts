@@ -15,11 +15,32 @@ export function llmConfig() {
   const key = process.env.LLM_API_KEY || "";
   const requestedTimeout = Number(process.env.LLM_TIMEOUT_MS || (provider === "lmstudio" ? 120000 : 30000));
   const timeoutMs = Number.isFinite(requestedTimeout) ? Math.min(120000, Math.max(1000, requestedTimeout)) : 30000;
-  return { provider, baseUrl, model, key, timeoutMs, configured: provider === "demo" || Boolean(model && (provider !== "groq" || key)) };
+  let configurationError: string | undefined;
+  if (provider !== "demo") {
+    if (!model || /^(?:your-loaded-model-id|your-model(?:-id)?|replace-me)$/i.test(model.trim())) {
+      configurationError = `Set LLM_MODEL to an actual ${provider === "lmstudio" ? "LM Studio model identifier from its Developer screen" : "model identifier"} in .env, then restart the backend.`;
+    } else if (provider === "groq" && (!key || /^(?:your-key|your-api-key|replace-me)$/i.test(key.trim()))) {
+      configurationError = "Set LLM_API_KEY to your Groq key in the server environment, then restart the backend.";
+    }
+    try {
+      if (!["http:", "https:"].includes(new URL(baseUrl).protocol)) throw new Error();
+    } catch {
+      configurationError = "LLM_BASE_URL must be a valid HTTP or HTTPS API URL.";
+    }
+  }
+  return { provider, baseUrl, model, key, timeoutMs, configured: !configurationError, configurationError };
+}
+export function modelConnectionError(error: Error): Error {
+  const { provider, timeoutMs } = llmConfig();
+  const service = provider === "lmstudio" ? "LM Studio" : provider === "groq" ? "Groq" : "The language service";
+  if (error.name === "TimeoutError" || error.name === "AbortError") {
+    return new Error(`${service} didn't respond within ${timeoutMs / 1000} seconds.${provider === "lmstudio" ? " Check that the selected model is loaded in LM Studio." : ""}`);
+  }
+  return new Error(`${service} couldn't be reached.${provider === "lmstudio" ? " Check that its API server is running and LLM_BASE_URL matches its displayed port." : " Check the server's network connection and LLM_BASE_URL."}`);
 }
 export async function interpret(text: string, state: State): Promise<Intent[]> {
-  const { baseUrl, key, model, configured, timeoutMs, provider } = llmConfig();
-  if (!configured) throw new Error("LLM key or model not set. You can still use the built-in demo commands.");
+  const { baseUrl, key, model, configured, configurationError, timeoutMs, provider } = llmConfig();
+  if (!configured) throw new Error(configurationError);
   const res = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
     signal: AbortSignal.timeout(timeoutMs),
@@ -58,12 +79,7 @@ Recent conversation: ${JSON.stringify(state.messages.slice(-6))}` },
         { role: "user", content: text },
       ],
     }),
-  }).catch((error: Error) => {
-    if (error.name === "TimeoutError" || error.name === "AbortError") {
-      throw new Error(`${provider === "lmstudio" ? "LM Studio" : "The language model"} didn't respond within ${timeoutMs / 1000} seconds. ${provider === "lmstudio" ? "Check that your model is loaded; try disabling thinking mode or using a smaller model." : "Please try again shortly."}`);
-    }
-    throw new Error("Couldn't connect to the language model. Check that its server is running and the base URL is correct.");
-  });
+  }).catch((error: Error) => { throw modelConnectionError(error); });
   if (!res.ok) throw new Error(res.status === 429 ? "The model's rate limit was reached. Please wait a moment or use a simple demo command." : "The language model couldn't respond. Check the provider settings; your basket is saved.");
   const data = await res.json() as { choices?: Array<{ message?: { content?: string } }> };
   const content = data.choices?.[0]?.message?.content ?? "";

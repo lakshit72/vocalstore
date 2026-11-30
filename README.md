@@ -62,7 +62,7 @@ Demo profile: Asha, Home at 12 Green Park, New Delhi. Seeded preference: two lit
 
 ### Languages
 
-Spoken input now takes precedence over a previously selected reply language. The response boundary removes technical IDs and excessive decimal precision before translation, protects shopping quantities, and requests natural native-script phrasing. A failed Hindi translation returns a Hindi explanation instead of reading the English API response aloud.
+Spoken input now takes precedence over a previously selected reply language. The response boundary removes technical IDs and excessive decimal precision before translation, protects shopping quantities, and requests natural native-script phrasing. If translation fails, the factual English reply is preserved and the model-service error is shown.
 
 Voice settings also support “smaller text”, “normal contrast”, “normal speed”, “enable auto send” and “disable auto send”. Automatic sending must remain on for hands-free submission. For a longer live basket, say “read entire basket”.
 
@@ -84,6 +84,8 @@ Without an LLM, English demo shopping works. Multilingual understanding and tran
 
 Copy `.env.example` to `.env`. Secrets stay on the server.
 
+Use **LM Studio locally** and **Groq in deployment** by setting these variables independently in each environment. `LLM_PROVIDER` selects one provider; the app does not silently switch providers on failure. Restart the backend after editing `.env`. Docker Compose reads these same variables from its deployment environment or `.env`.
+
 ### Groq
 
 ```dotenv
@@ -104,6 +106,8 @@ LLM_PROVIDER=lmstudio
 LLM_BASE_URL=http://127.0.0.1:1234/v1
 LLM_MODEL=your-loaded-model-id
 ```
+
+Replace the example model identifier; placeholders are rejected. Match the port to LM Studio's Developer screen—it may be **1235**, rather than the example **1234**. `lms server status` shows the actual port, and `lms ps` shows loaded models. `GET /v1/models` on that server lists available model identifiers. An open LM Studio app alone does not confirm that the configured API endpoint and model are ready.
 
 When the app runs in Docker Desktop on macOS, use `http://host.docker.internal:1234/v1`. Configure LM Studio to accept the connection from Docker. LM Studio runs separately on the host, not in this Compose stack. If your local server requires authentication, set `LLM_API_KEY`.
 
@@ -142,7 +146,19 @@ Swiggy may require your exact callback to be allowlisted. Official public docume
 
 With one saved address the app uses and announces it; with multiple addresses it asks for a selection before searching. “Change address” opens the picker. OAuth credentials and pending login state are encrypted at rest under the private data directory and survive backend restarts. A developer can optionally supply a server-side `SWIGGY_ACCESS_TOKEN`; this uses the same developer account for this local demo and must not be used for a public multi-user deployment.
 
-**Live checkout and payment are not enabled.** Adding a product changes the actual Swiggy cart, not the demo basket. The app fetches the current live cart first, preserves existing lines, sends both SKU and variant IDs, and uses Swiggy's returned totals. It rejects cross-address cart changes. Uncertain mutation failures aren't automatically retried; ask to read the live basket first.
+**Live checkout and payment are not enabled.** Adding a product changes the actual Swiggy cart, not the demo basket. The app fetches the current live cart first, preserves existing lines, sends both SKU and variant IDs, and uses Swiggy's returned totals. If the basket address differs or is unknown, it remembers the requested product and quantity and asks for an address. Choosing one explicitly authorizes using that address for the existing basket; the app rechecks the exact SKU there and resumes the add once. Unavailable variants are not silently substituted. Say “cancel” to discard the pending add. Uncertain mutation failures aren't automatically retried; ask to read the live basket first.
+
+### Simulated completion and repeat purchases
+
+“Complete my order” (including the Hindi requests to order everything in the cart) completes a **local simulation**, not a real Swiggy order. In Instamart mode it reads the current basket and saved delivery address, calls Swiggy's dedicated `clear_cart` tool, and saves a local history snapshot only after Swiggy verifies the clear or a readback confirms an empty basket. This **empties the real Swiggy basket** but never places an order, takes payment or schedules delivery. If clearing fails or items remain, no success animation is shown.
+
+Swiggy connections and tool discovery are reused per browser session, with idle connections closed after 15 minutes. Cart contents are always read fresh. On HTTP 429, the app honors `Retry-After`; without that header it applies a local cooldown starting at 60 seconds and increasing to 15 minutes on consecutive failures. This cooldown is not Swiggy's reset time, and requests are never automatically retried. [Swiggy documents per-user and aggregate gateway caps](https://mcp.swiggy.com/builders/docs/operate/rate-limits.md) without publishing their windows. For a prolonged block with no retry header, contact builders@swiggy.in with the endpoint, UTC timestamp and HTTP status; never send access tokens.
+
+Completion shows an animated confirmation with the address, then returns to a fresh home screen. “My orders” shows saved items, quantities, totals and addresses. The last 50 simulated orders persist with the browser session in `DATA_DIR`; keep that directory/Compose volume to retain them across server restarts.
+
+For a generic request such as “I need milk” or “मुझे दूध चाहिए”, the app offers the most recent matching item from that store's saved simulations and asks before adding it. “Yes” rechecks the exact live SKU and availability before adding the remembered quantity. “No” opens a fresh search; naming another brand or product uses normal search. Demo and Instamart history do not supply suggestions to each other. Product-specific requests bypass the generic suggestion.
+
+Browser integration checks for the animation, automatic home return, reload persistence, acceptance and rejection are in `scripts/check-order-ui.ts` (optional external Playwright installation).
 
 Demo and live products are never mixed. Selecting Instamart while disconnected shows the connection step, not sample products. OAuth registration against the real endpoint has been checked; end-to-end live listing/cart verification requires the user's phone/OTP login and serviceable address. Contract tests use fixtures rather than placing real orders.
 
